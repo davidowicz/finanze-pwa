@@ -1,0 +1,7 @@
+# Dati personali: mai nel repository
+*.xlsx
+*.xls
+*.csv
+finanze-backup-*.json
+storico*.json
+*.pdf

@@ -1,0 +1,548 @@
+import * as db from './db.js';
+import { parseIntesaWorkbook, suggestKeyword, normText } from './intesa.js';
+import { CATEGORIES, UNCATEGORIZED, DEFAULT_RULES, categorize, categoryKind, matchesRule } from './categories.js';
+import { summarize, monthlySeries, phaseStats, dataBounds, GROUPS, monthKey } from './stats.js';
+import { lineChart, hBarChart, euro, monthLabel } from './charts.js';
+
+const APP_ID = 'finanze-pwa';
+const state = {
+  txs: [], rules: [], phases: [], meta: {},
+  view: 'overview', period: 'all',
+  filter: { q: '', category: '', only: '' },
+  listLimit: 150,
+};
+
+// ---------- Utilità DOM (testo sempre via textContent: i dati della banca non sono HTML) ----------
+function h(tag, attrs = {}, ...children) {
+  const n = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v == null || v === false) continue;
+    if (k === 'class') n.className = v;
+    else if (k.startsWith('on') && typeof v === 'function') n.addEventListener(k.slice(2), v);
+    else if (k === 'value') n.value = v;
+    else if (v === true) n.setAttribute(k, '');
+    else n.setAttribute(k, v);
+  }
+  for (const c of children.flat()) {
+    if (c == null || c === false) continue;
+    n.appendChild(c instanceof Node ? c : document.createTextNode(String(c)));
+  }
+  return n;
+}
+const $ = (sel) => document.querySelector(sel);
+const pct = (v) => (v == null ? '—' : `${Math.round(v * 100)}%`);
+const fmtDate = (d) => `${d.slice(8, 10)}/${d.slice(5, 7)}/${d.slice(0, 4)}`;
+const uid = () => (crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(16).slice(2)}`);
+
+function toast(msg) {
+  const t = $('#toast');
+  t.textContent = msg;
+  t.classList.add('show');
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => t.classList.remove('show'), 3200);
+}
+
+// ---------- Dati ----------
+async function load() {
+  [state.txs, state.rules, state.phases] = await Promise.all([db.getAll('tx'), db.getAll('rules'), db.getAll('phases')]);
+  state.rules.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+  state.meta = {
+    imports: await db.getMeta('imports', []),
+    lastBackup: await db.getMeta('lastBackup', null),
+    historyCutoff: await db.getMeta('historyCutoff', null),
+  };
+}
+
+async function recategorizeAll() {
+  const changed = [];
+  for (const t of state.txs) {
+    const { category, categorySource } = categorize(t, state.rules);
+    if (category !== t.category || categorySource !== t.categorySource) {
+      t.category = category; t.categorySource = categorySource; changed.push(t);
+    }
+  }
+  if (changed.length) await db.putMany('tx', changed);
+  return changed.length;
+}
+
+function periodRange() {
+  const p = state.period;
+  const b = dataBounds(state.txs);
+  if (!b) return {};
+  if (p === 'all') return {};
+  if (p === '12m') {
+    const d = new Date(b.max);
+    d.setMonth(d.getMonth() - 11);
+    return { from: `${monthKey(d.toISOString().slice(0, 10))}-01`, to: b.max };
+  }
+  if (p.startsWith('y:')) { const y = p.slice(2); return { from: `${y}-01-01`, to: `${y}-12-31` }; }
+  if (p.startsWith('p:')) { const ph = state.phases.find((x) => x.id === p.slice(2)); if (ph) return { from: ph.start, to: ph.end }; }
+  return {};
+}
+
+function phaseBands() {
+  return state.phases.slice().sort((a, b) => (a.start < b.start ? -1 : 1)).map((p) => ({ start: p.start, end: p.end, label: p.name }));
+}
+
+// ---------- Viste ----------
+function render() {
+  document.querySelectorAll('.tab').forEach((b) => b.classList.toggle('active', b.dataset.view === state.view));
+  const main = $('#main');
+  main.replaceChildren();
+  const views = { overview: renderOverview, phases: renderPhases, list: renderList, import: renderImport, rules: renderRules };
+  (views[state.view] || renderOverview)(main);
+  main.focus({ preventScroll: true });
+}
+
+function emptyState(main) {
+  main.append(
+    h('section', { class: 'card empty' },
+      h('h2', {}, 'Nessun movimento ancora'),
+      h('p', {}, 'Importa il file storico preparato da Claude oppure un Excel scaricato dall\'app Intesa Sanpaolo.'),
+      h('button', { class: 'btn primary', onclick: () => go('import') }, 'Vai a Importa')));
+}
+
+function periodSelect() {
+  const b = dataBounds(state.txs);
+  const years = [];
+  if (b) for (let y = Number(b.max.slice(0, 4)); y >= Number(b.min.slice(0, 4)); y--) years.push(y);
+  const sel = h('select', { class: 'select', 'aria-label': 'Periodo', onchange: (e) => { state.period = e.target.value; render(); } },
+    h('option', { value: 'all' }, 'Tutto lo storico'),
+    h('option', { value: '12m' }, 'Ultimi 12 mesi'),
+    state.phases.length ? h('optgroup', { label: 'Fasi' }, ...state.phases.slice().sort((a, b) => (a.start < b.start ? -1 : 1)).map((p) => h('option', { value: `p:${p.id}` }, p.name))) : null,
+    h('optgroup', { label: 'Anni' }, ...years.map((y) => h('option', { value: `y:${y}` }, String(y)))));
+  sel.value = state.period;
+  return sel;
+}
+
+function statTile(label, value, sub) {
+  return h('div', { class: 'tile' }, h('div', { class: 'tile-label' }, label), h('div', { class: 'tile-value' }, value), sub ? h('div', { class: 'tile-sub' }, sub) : null);
+}
+
+function legend(items) {
+  return h('div', { class: 'legend' }, ...items.map((i) => h('span', { class: 'legend-item' }, h('span', { class: 'legend-key', style: `background:${i.color}` }), i.name)));
+}
+
+function chartCard(title, subtitle, legendItems, drawFn) {
+  const box = h('div', { class: 'chart' });
+  const card = h('section', { class: 'card' }, h('h2', {}, title), subtitle ? h('p', { class: 'muted' }, subtitle) : null, legendItems ? legend(legendItems) : null, box);
+  requestAnimationFrame(() => drawFn(box));
+  card._draw = () => drawFn(box);
+  return card;
+}
+
+function renderOverview(main) {
+  if (!state.txs.length) return emptyState(main);
+  const { from, to } = periodRange();
+  const s = summarize(state.txs, from, to);
+  const series = monthlySeries(state.txs, from, to);
+  main.append(h('div', { class: 'filters' }, periodSelect()));
+  if (s.uncategorized) {
+    main.append(h('button', { class: 'banner', onclick: () => { state.filter = { q: '', category: '', only: 'uncat' }; go('list'); } },
+      `${s.uncategorized} movimenti da categorizzare in questo periodo`, h('span', { 'aria-hidden': 'true' }, ' →')));
+  }
+  const months = s.months || 1;
+  main.append(h('section', { class: 'tiles' },
+    statTile('Risparmio al mese', euro(s.savings / months), `${euro(s.savings)} in ${s.months} mesi`),
+    statTile('Tasso di risparmio', pct(s.rate), 'quota delle entrate non spesa'),
+    statTile('Entrate al mese', euro(s.income / months), `${euro(s.income)} in totale`),
+    statTile('Uscite al mese', euro(s.spending / months), `${euro(s.spending)} in totale`)));
+
+  const css = getComputedStyle(document.documentElement);
+  const c1 = css.getPropertyValue('--series-1').trim();
+  const c2 = css.getPropertyValue('--series-2').trim();
+  const bands = phaseBands();
+  const ms = series.map((r) => r.month);
+  main.append(chartCard('Entrate e uscite per mese', 'Tredicesima e quattordicesima creano i picchi: le medie per fase li spalmano.',
+    [{ name: 'Entrate', color: c1 }, { name: 'Uscite', color: c2 }],
+    (box) => lineChart(box, { months: ms, bands, label: 'Entrate e uscite per mese', series: [
+      { name: 'Entrate', color: c1, values: series.map((r) => r.income) },
+      { name: 'Uscite', color: c2, values: series.map((r) => r.spending) }] })));
+  main.append(chartCard('Risparmio accumulato', 'Somma di entrate meno uscite dall\'inizio del periodo. La pendenza dice quanto risparmiavi in ogni fase.', null,
+    (box) => lineChart(box, { months: ms, bands, label: 'Risparmio accumulato', series: [
+      { name: 'Accumulato', color: c1, area: true, values: series.map((r) => r.cumulative) }] })));
+  const cats = s.byCategory.filter((c) => c.total > 0.5);
+  main.append(chartCard('Dove vanno i soldi', 'Spesa media al mese per categoria. Tocca una barra per vedere i movimenti.', null,
+    (box) => hBarChart(box, {
+      label: 'Spesa media mensile per categoria', color: c2,
+      items: cats.map((c) => ({ label: c.name, value: c.perMonth, detail: `al mese · ${euro(c.total)} in totale`, color: c.name === UNCATEGORIZED ? 'var(--axis)' : undefined })),
+      onClick: (it) => { state.filter = { q: '', category: it.label === UNCATEGORIZED ? '' : it.label, only: it.label === UNCATEGORIZED ? 'uncat' : '' }; go('list'); },
+    })));
+}
+
+function renderPhases(main) {
+  const stats = phaseStats(state.txs, state.phases);
+  if (state.phases.length && state.txs.length) {
+    const best = stats.reduce((a, b) => (b.rate != null && (a == null || b.rate > a.rate) ? b : a), null);
+    main.append(h('section', { class: 'card' },
+      h('h2', {}, 'Confronto tra fasi'),
+      best ? h('p', { class: 'lead' }, `Hai risparmiato la quota più alta del reddito in “${best.name}”: ${pct(best.rate)}, cioè ${euro(best.savingsPerMonth)} al mese.`) : null,
+      h('div', { class: 'phase-cards' }, ...stats.map((p) => h('div', { class: `phase-card ${p === best ? 'best' : ''}` },
+        h('div', { class: 'phase-card-name' }, p.name),
+        h('div', { class: 'muted small' }, `${p.months} mesi${p === best ? ' · la migliore' : ''}`),
+        h('div', { class: 'phase-card-big' }, euro(p.savingsPerMonth)),
+        h('div', { class: 'muted small' }, 'risparmio al mese'),
+        h('dl', { class: 'kv' },
+          h('dt', {}, 'Tasso'), h('dd', {}, pct(p.rate)),
+          h('dt', {}, 'Entrate/mese'), h('dd', {}, euro(p.incomePerMonth)),
+          h('dt', {}, 'Uscite/mese'), h('dd', {}, euro(p.spendingPerMonth))))))));
+
+    const css = getComputedStyle(document.documentElement);
+    main.append(chartCard('Tasso di risparmio per fase', null, null, (box) => hBarChart(box, {
+      label: 'Tasso di risparmio per fase', color: css.getPropertyValue('--series-1').trim(),
+      format: (v) => pct(v),
+      items: stats.filter((p) => p.rate != null).map((p) => ({ label: p.name, value: p.rate, detail: `${euro(p.savingsPerMonth)} al mese` })),
+    })));
+
+    const groupCard = h('section', { class: 'card' },
+      h('h2', {}, 'Uscite al mese per gruppo'),
+      h('p', { class: 'muted' }, 'Casa = affitto e utenze. Essenziali = spesa, trasporti, auto, salute, tasse. Discrezionali = ristoranti, delivery, svago, shopping, abbonamenti, regali.'));
+    const c2 = css.getPropertyValue('--series-2').trim();
+    const draws = [];
+    const groupMax = Math.max(0, ...stats.flatMap((p) => GROUPS.map((g) => p.byGroup[g])));
+    for (const g of GROUPS) {
+      const box = h('div', { class: 'chart' });
+      groupCard.append(h('h3', { class: 'subhead' }, g), box);
+      draws.push(() => hBarChart(box, { label: `Uscite al mese, ${g}, per fase`, color: c2, max: groupMax,
+        items: stats.map((p) => ({ label: p.name, value: p.byGroup[g], detail: `${g}, al mese` })) }));
+    }
+    main.append(groupCard);
+    requestAnimationFrame(() => draws.forEach((f) => f()));
+
+    const allCats = [...new Set(stats.flatMap((p) => p.byCategory.map((c) => c.name)))];
+    const catVal = (p, name) => (p.byCategory.find((c) => c.name === name) || { perMonth: 0 }).perMonth;
+    allCats.sort((a, b) => stats.reduce((s, p) => s + catVal(p, b), 0) - stats.reduce((s, p) => s + catVal(p, a), 0));
+    main.append(h('section', { class: 'card' },
+      h('details', {}, h('summary', {}, 'Dettaglio per categoria (€/mese)'),
+        h('div', { class: 'table-wrap' }, h('table', { class: 'table' },
+          h('thead', {}, h('tr', {}, h('th', {}, 'Categoria'), ...stats.map((p) => h('th', { class: 'num' }, p.name)))),
+          h('tbody', {}, ...allCats.map((c) => h('tr', {}, h('td', {}, c), ...stats.map((p) => h('td', { class: 'num' }, euro(catVal(p, c))))))))))));
+  }
+
+  // Editor delle fasi
+  const list = h('div', { class: 'phase-list' }, ...state.phases.slice().sort((a, b) => (a.start < b.start ? -1 : 1)).map((p) =>
+    h('div', { class: 'phase-row' },
+      h('div', {}, h('strong', {}, p.name), h('div', { class: 'muted' }, `${fmtDate(p.start)} – ${fmtDate(p.end)}`)),
+      h('div', { class: 'row-actions' },
+        h('button', { class: 'btn small', onclick: () => phaseDialog(p) }, 'Modifica'),
+        h('button', { class: 'btn small ghost', onclick: async () => { if (confirm(`Eliminare la fase “${p.name}”?`)) { await db.remove('phases', p.id); state.phases = state.phases.filter((x) => x.id !== p.id); render(); } } }, 'Elimina')))));
+  main.append(h('section', { class: 'card' },
+    h('h2', {}, 'Le tue fasi'),
+    state.phases.length ? null : h('p', { class: 'muted' }, 'Aggiungi le fasi della tua vita (stage, assegno di ricerca, lavoro attuale...) con le date di inizio e fine: tutti i confronti partono da qui.'),
+    list,
+    h('button', { class: 'btn primary', onclick: () => phaseDialog(null) }, 'Aggiungi fase')));
+}
+
+function phaseDialog(p) {
+  const name = h('input', { class: 'input', value: p?.name || '', required: true, placeholder: 'es. Stage a Milano' });
+  const start = h('input', { class: 'input', type: 'date', value: p?.start || '', required: true });
+  const end = h('input', { class: 'input', type: 'date', value: p?.end || '', required: true });
+  openDialog(p ? 'Modifica fase' : 'Nuova fase', h('div', { class: 'form' },
+    h('label', {}, 'Nome', name), h('label', {}, 'Inizio', start), h('label', {}, 'Fine', end)),
+  async () => {
+    if (!name.value.trim() || !start.value || !end.value) { toast('Compila nome, inizio e fine.'); return false; }
+    if (end.value < start.value) { toast('La fine è prima dell\'inizio.'); return false; }
+    const item = { id: p?.id || uid(), name: name.value.trim(), start: start.value, end: end.value };
+    await db.putMany('phases', [item]);
+    state.phases = [...state.phases.filter((x) => x.id !== item.id), item];
+    render();
+    return true;
+  });
+}
+
+function filteredTxs() {
+  const { q, category, only } = state.filter;
+  const needle = q.trim() ? normText(q).trim() : '';
+  return state.txs.filter((t) => {
+    if (only === 'uncat' && t.category) return false;
+    if (category && t.category !== category) return false;
+    if (needle && !normText(`${t.op} ${t.details} ${t.category || ''} ${t.note || ''}`).includes(needle)) return false;
+    return true;
+  }).sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
+}
+
+function renderList(main) {
+  if (!state.txs.length) return emptyState(main);
+  const uncat = state.txs.filter((t) => !t.category).length;
+  const search = h('input', { class: 'input', type: 'search', placeholder: 'Cerca (esercente, causale, nota)', value: state.filter.q, 'aria-label': 'Cerca' });
+  search.addEventListener('input', () => { state.filter.q = search.value; state.listLimit = 150; drawItems(); });
+  const catSel = h('select', { class: 'select', 'aria-label': 'Categoria', onchange: (e) => { state.filter.category = e.target.value; state.listLimit = 150; drawItems(); } },
+    h('option', { value: '' }, 'Tutte le categorie'), ...CATEGORIES.map((c) => h('option', { value: c.name }, c.name)));
+  catSel.value = state.filter.category;
+  const chip = h('button', { class: `chip ${state.filter.only === 'uncat' ? 'on' : ''}`, 'aria-pressed': String(state.filter.only === 'uncat'),
+    onclick: () => { state.filter.only = state.filter.only === 'uncat' ? '' : 'uncat'; state.listLimit = 150; render(); } }, `Da categorizzare (${uncat})`);
+  const box = h('div', { class: 'tx-list' });
+  const summary = h('p', { class: 'muted' });
+  main.append(h('div', { class: 'filters' }, search, catSel, chip), summary, box);
+
+  function drawItems() {
+    const items = filteredTxs();
+    const tot = items.reduce((s, t) => s + t.amount, 0);
+    summary.textContent = `${items.length} movimenti · saldo ${euro(tot, 2)}`;
+    box.replaceChildren();
+    let lastMonth = '';
+    for (const t of items.slice(0, state.listLimit)) {
+      const mk = monthKey(t.date);
+      if (mk !== lastMonth) { box.append(h('div', { class: 'month-head' }, monthLabel(mk))); lastMonth = mk; }
+      const kind = categoryKind(t.category, t.amount);
+      box.append(h('button', { class: 'tx', onclick: () => txDialog(t) },
+        h('div', { class: 'tx-main' },
+          h('div', { class: 'tx-title' }, t.op || t.details || '(senza descrizione)'),
+          h('div', { class: 'tx-sub' }, `${fmtDate(t.date)} · `, h('span', { class: `cat ${t.category ? '' : 'cat-none'} ${kind === 'escluso' ? 'cat-excl' : ''}` }, t.category || UNCATEGORIZED))),
+        h('div', { class: `tx-amount ${t.amount > 0 ? 'pos' : ''}` }, euro(t.amount, 2))));
+    }
+    if (items.length > state.listLimit) {
+      box.append(h('button', { class: 'btn', onclick: () => { state.listLimit += 300; drawItems(); } }, `Mostra altri (${items.length - state.listLimit})`));
+    }
+  }
+  drawItems();
+}
+
+function txDialog(t) {
+  const cat = h('select', { class: 'select' }, h('option', { value: '' }, UNCATEGORIZED),
+    ...['spesa', 'entrata', 'escluso'].map((k) => h('optgroup', { label: { spesa: 'Uscite', entrata: 'Entrate', escluso: 'Non contano' }[k] },
+      ...CATEGORIES.filter((c) => c.kind === k).map((c) => h('option', { value: c.name }, c.name)))));
+  cat.value = t.category || '';
+  const note = h('input', { class: 'input', value: t.note || '', placeholder: 'Nota (facoltativa)' });
+  const kw = suggestKeyword(t);
+  const makeRule = h('input', { type: 'checkbox', checked: !!kw });
+  const pattern = h('input', { class: 'input', value: kw, placeholder: 'parola chiave, es. ESSELUNGA' });
+  const preview = h('p', { class: 'muted small' });
+  const updatePreview = () => {
+    if (!makeRule.checked || !pattern.value.trim()) { preview.textContent = 'Cambia solo questo movimento.'; return; }
+    const n = state.txs.filter((x) => x.categorySource !== 'manual' && matchesRule(normText(`${x.op} ${x.details}`), pattern.value)).length;
+    preview.textContent = `La regola si applicherà a ${n} movimenti, anche a quelli dei prossimi import.`;
+  };
+  pattern.addEventListener('input', updatePreview);
+  makeRule.addEventListener('change', updatePreview);
+  updatePreview();
+  const src = { manual: 'scelta manuale', rule: 'tua regola', default: 'regola predefinita', bank: 'categoria della banca', history: 'storico', none: 'nessuna' }[t.categorySource] || '';
+  openDialog('Movimento', h('div', { class: 'form' },
+    h('div', { class: 'tx-detail' },
+      h('div', { class: `tx-amount big ${t.amount > 0 ? 'pos' : ''}` }, euro(t.amount, 2)),
+      h('div', {}, fmtDate(t.date)),
+      h('div', { class: 'tx-title' }, t.op),
+      h('div', { class: 'muted small wrap' }, t.details),
+      t.bankCategory ? h('div', { class: 'muted small' }, `Categoria Intesa: ${t.bankCategory}`) : null,
+      h('div', { class: 'muted small' }, `Assegnata da: ${src}`)),
+    h('label', {}, 'Categoria', cat),
+    h('label', { class: 'check' }, makeRule, 'Crea una regola per i movimenti simili'),
+    h('label', {}, 'Il testo contiene', pattern),
+    preview,
+    h('label', {}, 'Nota', note)),
+  async () => {
+    const newCat = cat.value || null;
+    t.note = note.value.trim() || undefined;
+    if (makeRule.checked && pattern.value.trim() && newCat) {
+      const rule = { id: uid(), pattern: pattern.value.trim(), category: newCat, createdAt: new Date().toISOString() };
+      await db.putMany('rules', [rule]);
+      state.rules.unshift(rule);
+      t.category = newCat; t.categorySource = 'rule';
+      await db.putMany('tx', [t]);
+      const n = await recategorizeAll();
+      toast(`Regola creata: ${n} movimenti aggiornati.`);
+    } else {
+      t.category = newCat; t.categorySource = newCat ? 'manual' : 'none';
+      if (!newCat) { const r = categorize({ ...t, categorySource: 'none' }, state.rules); t.category = r.category; t.categorySource = r.categorySource; }
+      await db.putMany('tx', [t]);
+    }
+    render();
+    return true;
+  });
+}
+
+function renderImport(main) {
+  const b = dataBounds(state.txs);
+  const fileExcel = h('input', { type: 'file', accept: '.xlsx,.xls,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel', hidden: true });
+  fileExcel.addEventListener('change', async () => { const f = fileExcel.files[0]; fileExcel.value = ''; if (f) await importExcel(f); });
+  const fileJson = h('input', { type: 'file', accept: '.json,application/json', hidden: true });
+  fileJson.addEventListener('change', async () => { const f = fileJson.files[0]; fileJson.value = ''; if (f) await importJson(f); });
+  const daysSinceBackup = state.meta.lastBackup ? Math.floor((Date.now() - Date.parse(state.meta.lastBackup)) / 86400000) : null;
+
+  main.append(
+    h('section', { class: 'card' },
+      h('h2', {}, 'Excel del mese'),
+      h('p', { class: 'muted' }, 'Dall\'app Intesa: Conti → Vai alla sezione → il tuo conto → Visualizza tutti → imbuto (dal 1° del mese scorso a oggi) → Scarica PDF / Excel → Excel. I duplicati vengono scartati da soli.'),
+      h('button', { class: 'btn primary', onclick: () => fileExcel.click() }, 'Importa Excel Intesa'), fileExcel,
+      h('div', { id: 'import-report' })),
+    h('section', { class: 'card' },
+      h('h2', {}, 'Storico e backup'),
+      h('p', { class: 'muted' }, 'Il file storico preparato da Claude e i backup hanno lo stesso formato: importarli più volte non crea doppioni.'),
+      h('div', { class: 'btn-row' },
+        h('button', { class: 'btn', onclick: () => fileJson.click() }, 'Importa storico o backup'), fileJson,
+        h('button', { class: 'btn', onclick: exportBackup, disabled: !state.txs.length }, 'Esporta backup')),
+      h('p', { class: `small ${daysSinceBackup == null || daysSinceBackup > 35 ? 'warn' : 'muted'}` },
+        state.meta.lastBackup ? `Ultimo backup: ${daysSinceBackup} giorni fa.` : 'Nessun backup ancora. I dati vivono solo in questo browser: esporta un backup e salvalo su Drive.')),
+    h('section', { class: 'card' },
+      h('h2', {}, 'Dati presenti'),
+      b ? h('p', {}, `${state.txs.length} movimenti dal ${fmtDate(b.min)} al ${fmtDate(b.max)}.`) : h('p', { class: 'muted' }, 'Nessun movimento.'),
+      state.meta.imports.length ? h('table', { class: 'table compact' },
+        h('thead', {}, h('tr', {}, h('th', {}, 'Import'), h('th', {}, 'File'), h('th', { class: 'num' }, 'Nuovi'), h('th', { class: 'num' }, 'Doppioni'))),
+        h('tbody', {}, ...state.meta.imports.slice(-10).reverse().map((i) => h('tr', {},
+          h('td', {}, fmtDate(i.at.slice(0, 10))), h('td', { class: 'wrap' }, i.file), h('td', { class: 'num' }, String(i.added)), h('td', { class: 'num' }, String(i.duplicates))))))
+        : null));
+}
+
+async function importExcel(file) {
+  const report = $('#import-report');
+  try {
+    const buf = await file.arrayBuffer();
+    if (!window.XLSX) throw new Error('Libreria Excel non caricata: riapri l\'app con la connessione attiva una volta.');
+    const parsed = parseIntesaWorkbook(new Uint8Array(buf), window.XLSX);
+    const existing = new Set(state.txs.map((t) => t.id));
+    // Doppioni "morbidi": stesso giorno e importo di un movimento dello storico ricavato dai PDF.
+    const soft = new Map();
+    for (const t of state.txs) if (t.source !== 'excel') { const k = `${t.date}|${Math.round(t.amount * 100)}`; soft.set(k, (soft.get(k) || 0) + 1); }
+    const fresh = [];
+    let dup = 0, softDup = 0;
+    const now = new Date().toISOString();
+    for (const t of parsed.transactions) {
+      if (existing.has(t.id)) { dup++; continue; }
+      const k = `${t.date}|${Math.round(t.amount * 100)}`;
+      if (soft.get(k) > 0) { soft.set(k, soft.get(k) - 1); softDup++; continue; }
+      Object.assign(t, categorize({ ...t, categorySource: 'none' }, state.rules), { importedAt: now });
+      fresh.push(t);
+    }
+    await db.putMany('tx', fresh);
+    state.txs.push(...fresh);
+    const range = parsed.transactions.length ? `${fmtDate(parsed.transactions[0].date)} – ${fmtDate(parsed.transactions.at(-1).date)}` : '';
+    state.meta.imports.push({ at: now, file: file.name, added: fresh.length, duplicates: dup + softDup });
+    await db.setMeta('imports', state.meta.imports);
+    const uncat = fresh.filter((t) => !t.category).length;
+    render();
+    $('#import-report').replaceChildren(h('div', { class: 'report' },
+      h('strong', {}, `${fresh.length} movimenti nuovi`), range ? ` (${range})` : '',
+      h('ul', {},
+        h('li', {}, `${dup} già presenti${softDup ? `, più ${softDup} già nello storico` : ''}`),
+        parsed.skippedPending ? h('li', {}, `${parsed.skippedPending} non ancora contabilizzati, ignorati: arriveranno col prossimo import`) : null,
+        parsed.skippedInvalid ? h('li', {}, `${parsed.skippedInvalid} righe senza data o importo ignorate`) : null,
+        h('li', {}, uncat ? `${uncat} da categorizzare` : 'Tutti categorizzati')),
+      uncat ? h('button', { class: 'btn primary', onclick: () => { state.filter = { q: '', category: '', only: 'uncat' }; go('list'); } }, 'Categorizza ora') : null));
+  } catch (err) {
+    (report || $('#main')).replaceChildren(h('div', { class: 'report error' }, h('strong', {}, 'Import non riuscito. '), String(err.message || err)));
+  }
+}
+
+async function importJson(file) {
+  try {
+    const data = JSON.parse(await file.text());
+    if (data.app !== APP_ID || !Array.isArray(data.transactions)) throw new Error('Non è un file storico o di backup di questa app.');
+    const existing = new Set(state.txs.map((t) => t.id));
+    const fresh = data.transactions.filter((t) => t && t.id && t.date && typeof t.amount === 'number' && !existing.has(t.id));
+    await db.putMany('tx', fresh);
+    state.txs.push(...fresh);
+    const ruleIds = new Set(state.rules.map((r) => r.id));
+    const newRules = (data.rules || []).filter((r) => r.id && !ruleIds.has(r.id));
+    await db.putMany('rules', newRules);
+    state.rules.push(...newRules);
+    const phaseIds = new Set(state.phases.map((p) => p.id));
+    const newPhases = (data.phases || []).filter((p) => p.id && !phaseIds.has(p.id));
+    await db.putMany('phases', newPhases);
+    state.phases.push(...newPhases);
+    if (data.meta?.historyCutoff) { state.meta.historyCutoff = data.meta.historyCutoff; await db.setMeta('historyCutoff', data.meta.historyCutoff); }
+    await recategorizeAll();
+    state.meta.imports.push({ at: new Date().toISOString(), file: file.name, added: fresh.length, duplicates: data.transactions.length - fresh.length });
+    await db.setMeta('imports', state.meta.imports);
+    toast(`${fresh.length} movimenti, ${newRules.length} regole e ${newPhases.length} fasi importati.`);
+    render();
+  } catch (err) {
+    toast(`Import non riuscito: ${err.message || err}`);
+  }
+}
+
+async function exportBackup() {
+  const data = {
+    app: APP_ID, version: 1, exportedAt: new Date().toISOString(),
+    transactions: state.txs, rules: state.rules, phases: state.phases,
+    meta: { historyCutoff: state.meta.historyCutoff },
+  };
+  const name = `finanze-backup-${new Date().toISOString().slice(0, 10)}.json`;
+  const file = new File([JSON.stringify(data)], name, { type: 'application/json' });
+  let shared = false;
+  try {
+    if (navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file], title: name }); shared = true; }
+  } catch (e) { if (e.name === 'AbortError') return; }
+  if (!shared) {
+    const a = h('a', { href: URL.createObjectURL(file), download: name });
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  }
+  state.meta.lastBackup = new Date().toISOString();
+  await db.setMeta('lastBackup', state.meta.lastBackup);
+  toast('Backup pronto: salvalo su Drive.');
+  render();
+}
+
+function renderRules(main) {
+  const pattern = h('input', { class: 'input', placeholder: 'Il testo contiene, es. ESSELUNGA o il nome di chi ti rimborsa' });
+  const cat = h('select', { class: 'select' }, ...CATEGORIES.map((c) => h('option', { value: c.name }, c.name)));
+  main.append(
+    h('section', { class: 'card' },
+      h('h2', {}, 'Le tue regole'),
+      h('p', { class: 'muted' }, 'Vincono sulle regole predefinite; le scelte fatte a mano su un singolo movimento vincono su tutto. Per i rimborsi con la tua ragazza crea una regola con il suo nome e la categoria “Rimborsi tra noi”: quello che ricevi riduce la spesa, quello che mandi la aumenta.'),
+      h('div', { class: 'form inline' }, pattern, cat,
+        h('button', { class: 'btn primary', onclick: async () => {
+          if (!pattern.value.trim()) return toast('Scrivi il testo da cercare.');
+          const r = { id: uid(), pattern: pattern.value.trim(), category: cat.value, createdAt: new Date().toISOString() };
+          await db.putMany('rules', [r]); state.rules.unshift(r);
+          const n = await recategorizeAll();
+          toast(`Regola aggiunta: ${n} movimenti aggiornati.`); render();
+        } }, 'Aggiungi')),
+      state.rules.length ? h('div', { class: 'rule-list' }, ...state.rules.map((r) => h('div', { class: 'rule' },
+        h('span', { class: 'mono' }, r.pattern), h('span', { 'aria-hidden': 'true' }, '→'), h('span', {}, r.category),
+        h('button', { class: 'btn small ghost', 'aria-label': `Elimina regola ${r.pattern}`, onclick: async () => {
+          await db.remove('rules', r.id); state.rules = state.rules.filter((x) => x.id !== r.id);
+          const n = await recategorizeAll(); toast(`Regola eliminata: ${n} movimenti aggiornati.`); render();
+        } }, 'Elimina')))) : h('p', { class: 'muted' }, 'Nessuna regola personale.')),
+    h('section', { class: 'card' },
+      h('details', {}, h('summary', {}, `Regole predefinite (${DEFAULT_RULES.length})`),
+        h('div', { class: 'rule-list' }, ...DEFAULT_RULES.map((r) => h('div', { class: 'rule' }, h('span', { class: 'mono' }, r.pattern.trim()), h('span', { 'aria-hidden': 'true' }, '→'), h('span', {}, r.category)))))),
+    h('section', { class: 'card' },
+      h('h2', {}, 'Zona pericolosa'),
+      h('p', { class: 'muted' }, 'Cancella tutti i movimenti, le regole e le fasi da questo dispositivo. Esporta prima un backup.'),
+      h('button', { class: 'btn danger', onclick: async () => {
+        if (!confirm('Cancellare tutti i dati da questo dispositivo?')) return;
+        for (const s of ['tx', 'rules', 'phases', 'meta']) await db.clear(s);
+        await load(); render(); toast('Dati cancellati.');
+      } }, 'Cancella tutti i dati')));
+}
+
+// ---------- Dialog generico ----------
+function openDialog(title, body, onSave) {
+  const dlg = $('#dialog');
+  dlg.replaceChildren(h('form', { method: 'dialog', class: 'dialog-inner' },
+    h('h2', {}, title), body,
+    h('div', { class: 'btn-row end' },
+      h('button', { class: 'btn ghost', value: 'cancel', formnovalidate: true }, 'Annulla'),
+      h('button', { class: 'btn primary', value: 'save' }, 'Salva'))));
+  const form = dlg.querySelector('form');
+  form.addEventListener('submit', async (e) => {
+    if (e.submitter?.value !== 'save') return;
+    e.preventDefault();
+    if (await onSave()) dlg.close();
+  });
+  dlg.showModal();
+}
+
+// ---------- Avvio ----------
+function go(view) {
+  state.view = view;
+  if (location.hash !== `#${view}`) history.replaceState(null, '', `#${view}`);
+  render();
+  window.scrollTo(0, 0);
+}
+
+async function init() {
+  document.querySelectorAll('.tab').forEach((b) => b.addEventListener('click', () => go(b.dataset.view)));
+  const v = location.hash.slice(1);
+  if (['overview', 'phases', 'list', 'import', 'rules'].includes(v)) state.view = v;
+  await load();
+  db.requestPersistence();
+  render();
+  let rt;
+  window.addEventListener('resize', () => { clearTimeout(rt); rt = setTimeout(() => { if (['overview', 'phases'].includes(state.view)) render(); }, 200); });
+  window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', render);
+  if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
+}
+
+init();

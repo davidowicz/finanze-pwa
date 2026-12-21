@@ -1,0 +1,251 @@
+// Grafici SVG scritti a mano: nessuna libreria, funzionano offline e seguono il tema chiaro/scuro.
+const SVGNS = 'http://www.w3.org/2000/svg';
+const MONTHS = ['gen', 'feb', 'mar', 'apr', 'mag', 'giu', 'lug', 'ago', 'set', 'ott', 'nov', 'dic'];
+
+function el(name, attrs = {}, parent) {
+  const n = document.createElementNS(SVGNS, name);
+  for (const [k, v] of Object.entries(attrs)) n.setAttribute(k, v);
+  if (parent) parent.appendChild(n);
+  return n;
+}
+
+function text(parent, x, y, str, attrs = {}) {
+  const t = el('text', { x, y, ...attrs }, parent);
+  t.textContent = str;
+  return t;
+}
+
+export function niceTicks(min, max, count = 4) {
+  if (min === max) { max = min + 1; }
+  const span = max - min;
+  const step0 = span / count;
+  const mag = 10 ** Math.floor(Math.log10(step0));
+  const step = [1, 2, 2.5, 5, 10].map((m) => m * mag).find((s) => span / s <= count) || 10 * mag;
+  const lo = Math.floor(min / step) * step;
+  const hi = Math.ceil(max / step) * step;
+  const out = [];
+  for (let v = lo; v <= hi + step / 2; v += step) out.push(Math.round(v * 100) / 100);
+  return out;
+}
+
+export const euroCompact = (v) => {
+  const a = Math.abs(v);
+  const s = a >= 10000 ? `${Math.round(a / 1000)}K` : a >= 1000 ? `${(a / 1000).toFixed(1).replace('.', ',')}K` : `${Math.round(a)}`;
+  return `${v < 0 ? '−' : ''}${s} €`;
+};
+
+export const euro = (v, digits = 0) => new Intl.NumberFormat('it-IT', {
+  style: 'currency', currency: 'EUR', maximumFractionDigits: digits, minimumFractionDigits: digits,
+}).format(v);
+
+export const monthLabel = (m) => `${MONTHS[Number(m.slice(5, 7)) - 1]} ${m.slice(0, 4)}`;
+
+function makeTooltip(container) {
+  let tip = container.querySelector('.chart-tip');
+  if (!tip) {
+    tip = document.createElement('div');
+    tip.className = 'chart-tip';
+    tip.setAttribute('role', 'status');
+    container.appendChild(tip);
+  }
+  return tip;
+}
+
+function fillTip(tip, title, rows) {
+  tip.replaceChildren();
+  const h = document.createElement('div');
+  h.className = 'chart-tip-title';
+  h.textContent = title;
+  tip.appendChild(h);
+  for (const r of rows) {
+    const row = document.createElement('div');
+    row.className = 'chart-tip-row';
+    if (r.color) {
+      const key = document.createElement('span');
+      key.className = 'chart-tip-key';
+      key.style.background = r.color;
+      row.appendChild(key);
+    }
+    const v = document.createElement('strong');
+    v.textContent = r.value;
+    const n = document.createElement('span');
+    n.textContent = r.name;
+    row.append(v, n);
+    tip.appendChild(row);
+  }
+}
+
+function placeTip(tip, container, x, y) {
+  const cw = container.clientWidth;
+  tip.style.display = 'block';
+  const tw = tip.offsetWidth;
+  let left = x + 12;
+  if (left + tw > cw) left = x - tw - 12;
+  tip.style.left = `${Math.max(0, left)}px`;
+  tip.style.top = `${Math.max(0, y - 10)}px`;
+}
+
+/**
+ * Grafico a linee per mese, con fasce di sfondo per le fasi di vita.
+ * opts: { months: ['2021-01', ...], series: [{name, color, values, area?}], bands: [{start, end, label}],
+ *         height?, zero? }
+ */
+export function lineChart(container, opts) {
+  container.querySelectorAll('svg, .chart-tip').forEach((n) => n.remove());
+  const { months, series, bands = [] } = opts;
+  if (!months.length) return;
+  const W = Math.max(280, container.clientWidth);
+  const H = opts.height || 230;
+  const m = { l: 52, r: 12, t: bands.length ? 26 : 12, b: 26 };
+  const all = series.flatMap((s) => s.values);
+  let lo = Math.min(0, ...all), hi = Math.max(0, ...all);
+  const ticks = niceTicks(lo, hi, 4);
+  lo = ticks[0]; hi = ticks.at(-1);
+  const n = months.length;
+  const X = (i) => m.l + (n === 1 ? (W - m.l - m.r) / 2 : (i / (n - 1)) * (W - m.l - m.r));
+  const Y = (v) => m.t + (1 - (v - lo) / (hi - lo)) * (H - m.t - m.b);
+  const svg = el('svg', { viewBox: `0 0 ${W} ${H}`, width: W, height: H, role: 'img', 'aria-label': opts.label || 'grafico' });
+  container.appendChild(svg);
+
+  // Fasce delle fasi
+  const idx = (mk) => months.indexOf(mk);
+  bands.forEach((b, i) => {
+    let a = idx(b.start.slice(0, 7)), z = idx(b.end.slice(0, 7));
+    if (a < 0 && b.start.slice(0, 7) < months[0]) a = 0;
+    if (z < 0 && b.end.slice(0, 7) > months.at(-1)) z = n - 1;
+    if (a < 0 || z < 0 || z < a) return;
+    const half = n > 1 ? (X(1) - X(0)) / 2 : 0;
+    const x0 = Math.max(m.l, X(a) - half), x1 = Math.min(W - m.r, X(z) + half);
+    el('rect', { x: x0, y: m.t, width: x1 - x0, height: H - m.t - m.b, class: i % 2 ? 'band band-b' : 'band band-a' }, svg);
+    const label = b.label || '';
+    if (x1 - x0 > label.length * 6.2 + 8) text(svg, x0 + 4, m.t - 8, label, { class: 'band-label' });
+    else if (x1 - x0 > 24) text(svg, x0 + 4, m.t - 8, label.slice(0, Math.floor((x1 - x0 - 8) / 6.2)) + '…', { class: 'band-label' });
+  });
+
+  // Griglia e asse Y
+  for (const t of ticks) {
+    el('line', { x1: m.l, x2: W - m.r, y1: Y(t), y2: Y(t), class: t === 0 ? 'axis' : 'grid' }, svg);
+    text(svg, m.l - 6, Y(t) + 4, euroCompact(t), { class: 'tick', 'text-anchor': 'end' });
+  }
+  // Asse X: un'etichetta per anno (o per trimestre se il periodo è breve)
+  const short = n <= 18;
+  months.forEach((mk, i) => {
+    const mm = Number(mk.slice(5, 7));
+    if ((short && (mm - 1) % 3 === 0) || (!short && mm === 1)) {
+      text(svg, X(i), H - 8, short ? monthLabel(mk) : mk.slice(0, 4), { class: 'tick', 'text-anchor': 'middle' });
+    }
+  });
+
+  // Serie
+  for (const s of series) {
+    const pts = s.values.map((v, i) => `${X(i)},${Y(v)}`);
+    if (s.area) {
+      el('path', { d: `M${X(0)},${Y(0)}L${pts.join('L')}L${X(n - 1)},${Y(0)}Z`, fill: s.color, 'fill-opacity': 0.1, stroke: 'none' }, svg);
+    }
+    el('path', { d: `M${pts.join('L')}`, fill: 'none', stroke: s.color, 'stroke-width': 2, 'stroke-linejoin': 'round', 'stroke-linecap': 'round' }, svg);
+  }
+
+  // Interazione: mirino che si aggancia al mese più vicino
+  const cross = el('line', { y1: m.t, y2: H - m.b, class: 'crosshair', visibility: 'hidden' }, svg);
+  const dots = series.map((s) => el('circle', { r: 4, fill: s.color, class: 'dot', visibility: 'hidden' }, svg));
+  const tip = makeTooltip(container);
+  const hit = el('rect', { x: m.l, y: 0, width: W - m.l - m.r, height: H, fill: 'transparent', tabindex: 0 }, svg);
+  let cur = n - 1;
+  const show = (i) => {
+    cur = i;
+    cross.setAttribute('x1', X(i)); cross.setAttribute('x2', X(i));
+    cross.setAttribute('visibility', 'visible');
+    series.forEach((s, k) => {
+      dots[k].setAttribute('cx', X(i)); dots[k].setAttribute('cy', Y(s.values[i]));
+      dots[k].setAttribute('visibility', 'visible');
+    });
+    const fmt = opts.format || ((v) => euro(v));
+    const band = bands.find((b) => months[i] >= b.start.slice(0, 7) && months[i] <= b.end.slice(0, 7));
+    fillTip(tip, band ? `${monthLabel(months[i])} · ${band.label}` : monthLabel(months[i]), series.map((s) => ({ name: s.name, value: fmt(s.values[i]), color: s.color })));
+    const rect = svg.getBoundingClientRect();
+    const scale = rect.width / W;
+    placeTip(tip, container, X(i) * scale, m.t * scale);
+  };
+  const hide = () => {
+    cross.setAttribute('visibility', 'hidden');
+    dots.forEach((d) => d.setAttribute('visibility', 'hidden'));
+    tip.style.display = 'none';
+  };
+  const fromEvent = (e) => {
+    const rect = svg.getBoundingClientRect();
+    const x = ((e.clientX - rect.left) / rect.width) * W;
+    return Math.max(0, Math.min(n - 1, Math.round(((x - m.l) / (W - m.l - m.r)) * (n - 1))));
+  };
+  hit.addEventListener('pointermove', (e) => show(fromEvent(e)));
+  hit.addEventListener('pointerdown', (e) => show(fromEvent(e)));
+  hit.addEventListener('pointerleave', hide);
+  hit.addEventListener('focus', () => show(cur));
+  hit.addEventListener('blur', hide);
+  hit.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowLeft') show(Math.max(0, cur - 1));
+    if (e.key === 'ArrowRight') show(Math.min(n - 1, cur + 1));
+  });
+}
+
+/**
+ * Barre orizzontali, una serie, anche con valori negativi (asse dello zero).
+ * items: [{label, value, detail?, color?}]
+ */
+export function hBarChart(container, opts) {
+  container.querySelectorAll('svg, .chart-tip').forEach((n) => n.remove());
+  const { items } = opts;
+  if (!items.length) return;
+  const W = Math.max(280, container.clientWidth);
+  const rowH = 28, barH = 16, r = 4;
+  const labelW = Math.min(150, Math.round(W * 0.36));
+  const valueW = 64;
+  const H = items.length * rowH + 8;
+  const minV = Math.min(0, opts.min ?? 0, ...items.map((i) => i.value));
+  const maxV = Math.max(0, opts.max ?? 0, ...items.map((i) => i.value));
+  const hasNeg = minV < 0;
+  const x0 = labelW + (hasNeg ? valueW : 0);
+  const x1 = W - valueW;
+  const S = (v) => x0 + ((v - minV) / ((maxV - minV) || 1)) * (x1 - x0);
+  const zero = S(0);
+  const svg = el('svg', { viewBox: `0 0 ${W} ${H}`, width: W, height: H, role: 'img', 'aria-label': opts.label || 'grafico a barre' });
+  container.appendChild(svg);
+  if (hasNeg) el('line', { x1: zero, x2: zero, y1: 0, y2: H, class: 'axis' }, svg);
+  const tip = makeTooltip(container);
+  const fmt = opts.format || ((v) => euro(v));
+  items.forEach((it, i) => {
+    const y = i * rowH + 4;
+    const g = el('g', { class: 'bar-row', tabindex: 0 }, svg);
+    el('rect', { x: 0, y, width: W, height: rowH, fill: 'transparent' }, g);
+    const lbl = it.label.length > 22 ? it.label.slice(0, 21) + '…' : it.label;
+    text(g, labelW - 8, y + rowH / 2 + 4, lbl, { class: 'bar-label', 'text-anchor': 'end' });
+    const end = S(it.value);
+    const w = Math.max(2, Math.abs(end - zero));
+    const by = y + (rowH - barH) / 2;
+    const rr = Math.min(r, w);
+    const fill = it.color || opts.color || 'var(--series-1)';
+    let d;
+    if (it.value >= 0) {
+      const xa = zero, xb = zero + w;
+      d = `M${xa},${by}H${xb - rr}Q${xb},${by} ${xb},${by + rr}V${by + barH - rr}Q${xb},${by + barH} ${xb - rr},${by + barH}H${xa}Z`;
+    } else {
+      const xa = zero, xb = zero - w;
+      d = `M${xa},${by}H${xb + rr}Q${xb},${by} ${xb},${by + rr}V${by + barH - rr}Q${xb},${by + barH} ${xb + rr},${by + barH}H${xa}Z`;
+    }
+    el('path', { d, fill, class: 'bar' }, g);
+    if (it.value >= 0) text(g, zero + w + 6, y + rowH / 2 + 4, fmt(it.value), { class: 'bar-value' });
+    else text(g, zero - w - 6, y + rowH / 2 + 4, fmt(it.value), { class: 'bar-value', 'text-anchor': 'end' });
+    const show = () => {
+      fillTip(tip, it.label, [{ name: it.detail || '', value: fmt(it.value) }]);
+      const rect = svg.getBoundingClientRect();
+      const scale = rect.width / W;
+      placeTip(tip, container, Math.max(zero, end) * scale, y * scale);
+      g.classList.add('hover');
+    };
+    const hide = () => { tip.style.display = 'none'; g.classList.remove('hover'); };
+    g.addEventListener('pointerenter', show);
+    g.addEventListener('pointerleave', hide);
+    g.addEventListener('focus', show);
+    g.addEventListener('blur', hide);
+    if (opts.onClick) g.addEventListener('click', () => opts.onClick(it));
+  });
+}
