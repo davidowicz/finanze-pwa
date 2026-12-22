@@ -1,4 +1,5 @@
-import { categoryKind, CATEGORIES, UNCATEGORIZED } from './categories.js';
+import { categoryKind, CATEGORIES, UNCATEGORIZED, INVEST_CATEGORIES } from './categories.js';
+import { normText } from './intesa.js';
 
 export const monthKey = (date) => date.slice(0, 7);
 
@@ -22,12 +23,13 @@ export function contribution(t) {
   const kind = categoryKind(t.category, t.amount);
   if (kind === 'spesa') return { kind, value: -t.amount };
   if (kind === 'entrata') return { kind, value: t.amount };
+  if (kind === 'investimento') return { kind, value: -t.amount };
   return { kind, value: 0 };
 }
 
 export function summarize(txs, from, to) {
   const sel = txs.filter((t) => inPeriod(t, from, to));
-  let income = 0, spending = 0, uncategorized = 0;
+  let income = 0, spending = 0, invested = 0, uncategorized = 0;
   const byCat = new Map();
   for (const t of sel) {
     const { kind, value } = contribution(t);
@@ -37,6 +39,7 @@ export function summarize(txs, from, to) {
       const k = t.category || UNCATEGORIZED;
       byCat.set(k, (byCat.get(k) || 0) + value);
     } else if (kind === 'entrata') income += value;
+    else if (kind === 'investimento') invested += value;
   }
   const dates = sel.map((t) => t.date).sort();
   const first = from || dates[0];
@@ -44,6 +47,8 @@ export function summarize(txs, from, to) {
   const months = first && last ? monthRange(monthKey(first), monthKey(last)).length : 0;
   return {
     count: sel.length, income, spending, savings: income - spending,
+    // Il risparmio comprende ciò che è stato investito: la liquidità è la parte rimasta sul conto.
+    invested, liquid: income - spending - invested,
     rate: income > 0 ? (income - spending) / income : null,
     months, uncategorized,
     byCategory: [...byCat.entries()].map(([name, total]) => ({ name, total, perMonth: months ? total / months : 0 }))
@@ -56,20 +61,24 @@ export function monthlySeries(txs, from, to) {
   if (!sel.length) return [];
   const dates = sel.map((t) => t.date).sort();
   const months = monthRange(monthKey(from || dates[0]), monthKey(to || dates.at(-1)));
-  const map = new Map(months.map((m) => [m, { month: m, income: 0, spending: 0 }]));
+  const map = new Map(months.map((m) => [m, { month: m, income: 0, spending: 0, invested: 0 }]));
   for (const t of sel) {
     const row = map.get(monthKey(t.date));
     if (!row) continue;
     const { kind, value } = contribution(t);
     if (kind === 'spesa') row.spending += value;
     else if (kind === 'entrata') row.income += value;
+    else if (kind === 'investimento') row.invested += value;
   }
-  let cum = 0;
+  let cum = 0, cumInv = 0;
   return months.map((m) => {
     const r = map.get(m);
     r.net = r.income - r.spending;
     cum += r.net;
+    cumInv += r.invested;
     r.cumulative = cum;
+    r.cumInvested = cumInv;
+    r.cumLiquid = cum - cumInv;
     return r;
   });
 }
@@ -91,6 +100,7 @@ export function phaseStats(txs, phases) {
         incomePerMonth: s.months ? s.income / s.months : 0,
         spendingPerMonth: s.months ? s.spending / s.months : 0,
         savingsPerMonth: s.months ? s.savings / s.months : 0,
+        investedPerMonth: s.months ? s.invested / s.months : 0,
         byGroup,
       };
     });
@@ -101,4 +111,69 @@ export function dataBounds(txs) {
   let min = txs[0].date, max = txs[0].date;
   for (const t of txs) { if (t.date < min) min = t.date; if (t.date > max) max = t.date; }
   return { min, max };
+}
+
+// ---------- Investimenti (solo dai movimenti del conto: importi versati, non il valore di mercato) ----------
+const planKey = (t) => normText(`${t.op} ${t.details}`)
+  .replace(/\d+/g, ' ')
+  .replace(/\b(DEL|AL|ORE|N|NR|RIF|CRO|TRN|DATA|VALUTA|RATA|MESE)\b/g, ' ')
+  .replace(/[^A-Z ]/g, ' ')
+  .replace(/\s+/g, ' ')
+  .trim()
+  .slice(0, 120);
+
+export function investStats(txs, from, to) {
+  const sel = txs.filter((t) => inPeriod(t, from, to) && categoryKind(t.category, t.amount) === 'investimento');
+  const byCat = {};
+  for (const c of INVEST_CATEGORIES) byCat[c] = { out: 0, back: 0 };
+  const byYear = new Map();
+  for (const t of sel) {
+    const c = byCat[t.category] || (byCat[t.category] = { out: 0, back: 0 });
+    if (t.amount < 0) c.out += -t.amount; else c.back += t.amount;
+    const y = t.date.slice(0, 4);
+    const row = byYear.get(y) || { year: y, net: 0, byCat: {} };
+    row.net += -t.amount;
+    row.byCat[t.category] = (row.byCat[t.category] || 0) - t.amount;
+    byYear.set(y, row);
+  }
+  // Piani di accumulo: versamenti con la stessa causale (numeri e date tolti) ripetuti almeno 3 volte.
+  const groups = new Map();
+  for (const t of sel) {
+    if (t.amount >= 0 || t.category !== 'PAC e fondi') continue;
+    const k = planKey(t);
+    const g = groups.get(k) || { key: k, items: [] };
+    g.items.push(t);
+    groups.set(k, g);
+  }
+  const plans = [...groups.values()].filter((g) => g.items.length >= 3).map((g) => {
+    const items = g.items.slice().sort((a, b) => (a.date < b.date ? -1 : 1));
+    const amounts = items.map((t) => -t.amount).sort((a, b) => a - b);
+    return {
+      name: g.key.replace(/\b(VERSAMENTO|VERSAMENTI|PIANO|PIANI|DI|ACCUMULO|PAC|ADDEBITO|SOTTOSCRIZIONE|AGGIUNTIVO)\b/g, ' ').replace(/\s+/g, ' ').trim() || items.at(-1).op || g.key,
+      key: g.key,
+      count: items.length,
+      first: items[0].date,
+      last: items.at(-1).date,
+      typical: amounts[Math.floor(amounts.length / 2)],
+      total: amounts.reduce((s, v) => s + v, 0),
+    };
+  }).sort((a, b) => b.total - a.total);
+  const oneOff = sel.filter((t) => t.amount < 0 && !plans.some((p) => p.key === planKey(t)))
+    .sort((a, b) => a.amount - b.amount);
+  const totalOut = sel.filter((t) => t.amount < 0).reduce((s, t) => s - t.amount, 0);
+  const totalBack = sel.filter((t) => t.amount > 0).reduce((s, t) => s + t.amount, 0);
+  return {
+    count: sel.length, totalOut, totalBack, net: totalOut - totalBack,
+    byCat, byYear: [...byYear.values()].sort((a, b) => (a.year < b.year ? 1 : -1)), plans, oneOff,
+  };
+}
+
+// Bonifici in uscita grandi non ancora classificati come investimento: possibili soldi spostati per investire.
+export function investCandidates(txs, threshold = 1000) {
+  return txs.filter((t) => t.amount <= -threshold
+    && !t.investReviewed
+    && categoryKind(t.category, t.amount) !== 'investimento'
+    && t.category !== 'Affitto'
+    && /BONIFIC|GIROCONTO|GIROFONDI|DISPOSIZIONE/.test(normText(`${t.op} ${t.details}`)))
+    .sort((a, b) => (a.date < b.date ? 1 : -1));
 }

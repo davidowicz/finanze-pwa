@@ -35,7 +35,7 @@ export const euroCompact = (v) => {
 };
 
 export const euro = (v, digits = 0) => new Intl.NumberFormat('it-IT', {
-  style: 'currency', currency: 'EUR', maximumFractionDigits: digits, minimumFractionDigits: digits,
+  style: 'currency', currency: 'EUR', maximumFractionDigits: digits, minimumFractionDigits: digits, useGrouping: 'always',
 }).format(v);
 
 export const monthLabel = (m) => `${MONTHS[Number(m.slice(5, 7)) - 1]} ${m.slice(0, 4)}`;
@@ -161,7 +161,9 @@ export function lineChart(container, opts) {
     });
     const fmt = opts.format || ((v) => euro(v));
     const band = bands.find((b) => months[i] >= b.start.slice(0, 7) && months[i] <= b.end.slice(0, 7));
-    fillTip(tip, band ? `${monthLabel(months[i])} · ${band.label}` : monthLabel(months[i]), series.map((s) => ({ name: s.name, value: fmt(s.values[i]), color: s.color })));
+    const rows = series.map((s) => ({ name: s.name, value: fmt(s.values[i]), color: s.color }));
+    if (opts.extraTip) rows.push(...opts.extraTip(i));
+    fillTip(tip, band ? `${monthLabel(months[i])} · ${band.label}` : monthLabel(months[i]), rows);
     const rect = svg.getBoundingClientRect();
     const scale = rect.width / W;
     placeTip(tip, container, X(i) * scale, m.t * scale);

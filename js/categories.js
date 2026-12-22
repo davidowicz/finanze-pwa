@@ -1,7 +1,9 @@
 import { normText } from './intesa.js';
 
 // kind: 'spesa' conta nelle uscite (gli importi positivi la riducono, es. un reso o un rimborso ricevuto),
-//       'entrata' conta nelle entrate, 'escluso' non conta (spostamenti tra conti tuoi).
+//       'entrata' conta nelle entrate,
+//       'investimento' non è una spesa: è risparmio spostato in investimenti (un importo positivo è un disinvestimento),
+//       'escluso' non conta (spostamenti tra conti tuoi che restano liquidità).
 export const CATEGORIES = [
   { name: 'Affitto', kind: 'spesa', group: 'Casa' },
   { name: 'Casa e utenze', kind: 'spesa', group: 'Casa' },
@@ -24,11 +26,15 @@ export const CATEGORIES = [
   { name: 'Altre spese', kind: 'spesa', group: 'Altro' },
   { name: 'Stipendio', kind: 'entrata', group: 'Entrate' },
   { name: 'Rimborsi e bonus', kind: 'entrata', group: 'Entrate' },
+  { name: 'Cedole e dividendi', kind: 'entrata', group: 'Entrate' },
   { name: 'Altre entrate', kind: 'entrata', group: 'Entrate' },
+  { name: 'PAC e fondi', kind: 'investimento', group: 'Investimenti' },
+  { name: 'Bonifici per investire', kind: 'investimento', group: 'Investimenti' },
   { name: 'Trasferimenti interni', kind: 'escluso', group: 'Esclusi' },
 ];
 
 export const UNCATEGORIZED = 'Da categorizzare';
+export const INVEST_CATEGORIES = CATEGORIES.filter((c) => c.kind === 'investimento').map((c) => c.name);
 
 export function categoryKind(name, amount) {
   const c = CATEGORIES.find((x) => x.name === name);
@@ -39,9 +45,14 @@ export function categoryKind(name, amount) {
 
 // Regole predefinite: la prima che corrisponde vince. Le regole create da te vengono prima di queste.
 // Il testo confrontato è "Operazione + Dettagli" in maiuscolo, senza accenti, con uno spazio ai bordi.
+// Un pattern può essere testo semplice o una RegExp.
 const D = (category, ...patterns) => patterns.map((p) => ({ pattern: p, category }));
 export const DEFAULT_RULES = [
-  ...D('Trasferimenti interni', 'GIROCONTO', 'GIROFONDI', 'DIRECTA SIM', 'FINECO', 'SCALABLE', 'TRADE REPUBLIC', 'DEGIRO', 'MONEYFARM', 'CONTO DEPOSITO'),
+  // Investimenti: bonifici verso broker o con causale di investimento, poi PAC, fondi e titoli dentro Intesa.
+  ...D('Bonifici per investire', 'DIRECTA', 'FINECO', 'SCALABLE', 'TRADE REPUBLIC', 'TRADEREPUBLIC', 'DEGIRO', 'MONEYFARM', 'INTERACTIVE BROKERS', 'XTB', 'BG SAXO', 'WEBANK', 'BINCK', 'TOROS', /BONIFIC.*INVESTIM|INVESTIM.*BONIFIC/),
+  ...D('PAC e fondi', 'PIANO DI ACCUMULO', 'PIANO ACCUMULO', 'PIANI DI ACCUMULO', ' PAC ', 'SOTTOSCRIZIONE', 'VERSAMENTO AGGIUNTIVO', 'FONDI COMUNI', 'FONDO COMUNE', 'EURIZON', 'ACQUISTO TITOLI', 'COMPRAVENDITA TITOLI', 'VENDITA TITOLI', 'RIMBORSO QUOTE', 'DISINVESTIM', 'INVESTIMENT', 'INTESA SANPAOLO VITA', 'FIDEURAM', 'GESTIONE PATRIMONIAL', 'POLIZZA VITA'),
+  ...D('Cedole e dividendi', 'CEDOL', 'DIVIDEND'),
+  ...D('Trasferimenti interni', 'GIROCONTO', 'GIROFONDI', 'CONTO DEPOSITO'),
   ...D('Contanti', 'PRELIEVO'),
   ...D('Stipendio', 'STIPENDIO', 'EMOLUMENT', 'RETRIBUZIONE', 'ASSEGNO DI RICERCA', 'BORSA DI STUDIO'),
   ...D('Affitto', 'AFFITTO', 'LOCAZIONE'),
@@ -114,7 +125,7 @@ export function categorize(t, userRules) {
   }
   if (t.historyCategory) return { category: t.historyCategory, categorySource: 'history' };
   for (const r of DEFAULT_RULES) {
-    if (text.includes(r.pattern)) {
+    if (r.pattern instanceof RegExp ? r.pattern.test(text) : text.includes(r.pattern)) {
       // Stipendio e simili hanno senso solo come entrate.
       const kind = categoryKind(r.category, t.amount);
       if (kind === 'entrata' && t.amount < 0) continue;

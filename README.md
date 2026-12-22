@@ -12,7 +12,7 @@ I movimenti restano nel dispositivo (IndexedDB); il repository contiene solo il 
 | `js/app.js` | Viste (Panoramica, Fasi, Movimenti, Importa, Regole), import ed export |
 | `js/intesa.js` | Parser dell'Excel Intesa, chiavi anti-doppione, suggerimento parola chiave |
 | `js/categories.js` | Categorie, regole predefinite, logica di categorizzazione |
-| `js/stats.js` | Totali, serie mensili, statistiche per fase |
+| `js/stats.js` | Totali, serie mensili, statistiche per fase, investimenti e piani di accumulo |
 | `js/charts.js` | Grafici SVG scritti a mano |
 | `js/db.js` | Archivio IndexedDB |
 | `sw.js`, `manifest.webmanifest`, `icons/` | Installazione come app e funzionamento offline |
@@ -51,6 +51,7 @@ Apri l'indirizzo in Chrome → menu ⋮ → "Aggiungi a schermata Home" (o "Inst
 - **Storico, una volta sola:** Importa → "Importa storico o backup" → il file `.json` preparato da Claude.
 - **Ogni mese:** app Intesa → Conti → Vai alla sezione → conto → Visualizza tutti → imbuto (dal 1° del mese scorso a oggi) → Scarica PDF / Excel → Excel. Poi nella PWA: Importa → "Importa Excel Intesa". I doppioni vengono scartati, i movimenti non ancora contabilizzati vengono ignorati e arrivano col prossimo import.
 - **Categorie:** i movimenti nuovi vengono classificati da regole. Quelli sconosciuti finiscono in "Da categorizzare": li assegni con un tocco e puoi creare una regola che vale anche per il futuro.
+- **Investimenti:** la scheda Investimenti mostra quanto hai versato, ricavandolo solo dai movimenti del conto. Due categorie contano come risparmio investito, non come spesa: "PAC e fondi" (sottoscrizioni, piani di accumulo, titoli dentro Intesa, riconosciuti dalla causale) e "Bonifici per investire" (bonifici verso broker o verso un tuo conto da cui poi investi). I bonifici in uscita da 1.000 € in su non ancora classificati compaiono in "Bonifici grandi da verificare": confermali con un tocco e crea una regola sul beneficiario o sull'IBAN, così i prossimi vengono riconosciuti da soli. Un importo positivo in queste categorie (rimborso quote, vendita, bonifico di ritorno) riduce il versato netto. Il valore di mercato degli investimenti non è ricavabile dall'estratto conto.
 - **Fasi:** inserisci nome, inizio e fine di ogni fase nella scheda Fasi. Tutti i confronti partono da lì.
 - **Backup:** Importa → "Esporta backup", poi salva il file su Drive. I dati vivono solo nel browser che li ha importati: senza backup, cancellare i dati di Chrome li cancella. Per vedere gli stessi dati sul PC, importa lì lo stesso backup.
 
@@ -92,7 +93,7 @@ Prima di cambiare `baseKey` o `assignIds` in `js/intesa.js`, attenzione: le chia
 }
 ```
 
-Gli importi sono negativi per le uscite. `historyCategory` è la categoria decisa durante l'import storico: vince sulle regole predefinite, ma non sulle tue regole né sulle scelte manuali.
+Gli importi sono negativi per le uscite. `investReviewed: true` marca un bonifico grande che hai indicato come non investimento. `historyCategory` è la categoria decisa durante l'import storico: vince sulle regole predefinite, ma non sulle tue regole né sulle scelte manuali.
 
 ## Note
 

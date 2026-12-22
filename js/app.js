@@ -1,7 +1,7 @@
 import * as db from './db.js';
 import { parseIntesaWorkbook, suggestKeyword, normText } from './intesa.js';
-import { CATEGORIES, UNCATEGORIZED, DEFAULT_RULES, categorize, categoryKind, matchesRule } from './categories.js';
-import { summarize, monthlySeries, phaseStats, dataBounds, GROUPS, monthKey } from './stats.js';
+import { CATEGORIES, UNCATEGORIZED, DEFAULT_RULES, INVEST_CATEGORIES, categorize, categoryKind, matchesRule } from './categories.js';
+import { summarize, monthlySeries, phaseStats, dataBounds, GROUPS, monthKey, investStats, investCandidates } from './stats.js';
 import { lineChart, hBarChart, euro, monthLabel } from './charts.js';
 
 const APP_ID = 'finanze-pwa';
@@ -89,7 +89,7 @@ function render() {
   document.querySelectorAll('.tab').forEach((b) => b.classList.toggle('active', b.dataset.view === state.view));
   const main = $('#main');
   main.replaceChildren();
-  const views = { overview: renderOverview, phases: renderPhases, list: renderList, import: renderImport, rules: renderRules };
+  const views = { overview: renderOverview, phases: renderPhases, invest: renderInvest, list: renderList, data: (m) => { renderImport(m); renderRules(m); } };
   (views[state.view] || renderOverview)(main);
   main.focus({ preventScroll: true });
 }
@@ -99,7 +99,7 @@ function emptyState(main) {
     h('section', { class: 'card empty' },
       h('h2', {}, 'Nessun movimento ancora'),
       h('p', {}, 'Importa il file storico preparato da Claude oppure un Excel scaricato dall\'app Intesa Sanpaolo.'),
-      h('button', { class: 'btn primary', onclick: () => go('import') }, 'Vai a Importa')));
+      h('button', { class: 'btn primary', onclick: () => go('data') }, 'Vai a Importa')));
 }
 
 function periodSelect() {
@@ -143,14 +143,17 @@ function renderOverview(main) {
   }
   const months = s.months || 1;
   main.append(h('section', { class: 'tiles' },
-    statTile('Risparmio al mese', euro(s.savings / months), `${euro(s.savings)} in ${s.months} mesi`),
+    statTile('Risparmio al mese', euro(s.savings / months), `${euro(s.savings)} in ${s.months} mesi, investimenti compresi`),
     statTile('Tasso di risparmio', pct(s.rate), 'quota delle entrate non spesa'),
+    statTile('Investito al mese', euro(s.invested / months), s.savings > 0 ? `${pct(s.invested / s.savings)} del risparmio` : `${euro(s.invested)} in totale`),
+    statTile('Rimasto sul conto al mese', euro(s.liquid / months), 'risparmio non investito'),
     statTile('Entrate al mese', euro(s.income / months), `${euro(s.income)} in totale`),
-    statTile('Uscite al mese', euro(s.spending / months), `${euro(s.spending)} in totale`)));
+    statTile('Uscite al mese', euro(s.spending / months), 'solo spese, investimenti esclusi')));
 
   const css = getComputedStyle(document.documentElement);
   const c1 = css.getPropertyValue('--series-1').trim();
   const c2 = css.getPropertyValue('--series-2').trim();
+  const c3 = css.getPropertyValue('--series-3').trim();
   const bands = phaseBands();
   const ms = series.map((r) => r.month);
   main.append(chartCard('Entrate e uscite per mese', 'Tredicesima e quattordicesima creano i picchi: le medie per fase li spalmano.',
@@ -158,9 +161,12 @@ function renderOverview(main) {
     (box) => lineChart(box, { months: ms, bands, label: 'Entrate e uscite per mese', series: [
       { name: 'Entrate', color: c1, values: series.map((r) => r.income) },
       { name: 'Uscite', color: c2, values: series.map((r) => r.spending) }] })));
-  main.append(chartCard('Risparmio accumulato', 'Somma di entrate meno uscite dall\'inizio del periodo. La pendenza dice quanto risparmiavi in ogni fase.', null,
-    (box) => lineChart(box, { months: ms, bands, label: 'Risparmio accumulato', series: [
-      { name: 'Accumulato', color: c1, area: true, values: series.map((r) => r.cumulative) }] })));
+  main.append(chartCard('Risparmio accumulato', 'Entrate meno spese dall\'inizio del periodo, e la parte spostata in investimenti (importi versati, non il valore di mercato).',
+    [{ name: 'Risparmio totale', color: c1 }, { name: 'Di cui investito', color: c3 }],
+    (box) => lineChart(box, { months: ms, bands, label: 'Risparmio accumulato e parte investita', series: [
+      { name: 'Risparmio totale', color: c1, values: series.map((r) => r.cumulative) },
+      { name: 'Di cui investito', color: c3, area: true, values: series.map((r) => r.cumInvested) }],
+      extraTip: (i) => [{ name: 'Rimasto sul conto', value: euro(series[i].cumLiquid) }] })));
   const cats = s.byCategory.filter((c) => c.total > 0.5);
   main.append(chartCard('Dove vanno i soldi', 'Spesa media al mese per categoria. Tocca una barra per vedere i movimenti.', null,
     (box) => hBarChart(box, {
@@ -185,7 +191,8 @@ function renderPhases(main) {
         h('dl', { class: 'kv' },
           h('dt', {}, 'Tasso'), h('dd', {}, pct(p.rate)),
           h('dt', {}, 'Entrate/mese'), h('dd', {}, euro(p.incomePerMonth)),
-          h('dt', {}, 'Uscite/mese'), h('dd', {}, euro(p.spendingPerMonth))))))));
+          h('dt', {}, 'Uscite/mese'), h('dd', {}, euro(p.spendingPerMonth)),
+          h('dt', {}, 'Investito/mese'), h('dd', {}, euro(p.investedPerMonth))))))));
 
     const css = getComputedStyle(document.documentElement);
     main.append(chartCard('Tasso di risparmio per fase', null, null, (box) => hBarChart(box, {
@@ -261,6 +268,79 @@ function filteredTxs() {
   }).sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
 }
 
+function renderInvest(main) {
+  if (!state.txs.length) return emptyState(main);
+  const { from, to } = periodRange();
+  const inv = investStats(state.txs, from, to);
+  const s = summarize(state.txs, from, to);
+  const series = monthlySeries(state.txs, from, to);
+  const cands = investCandidates(state.txs);
+  main.append(h('div', { class: 'filters' }, periodSelect()));
+  main.append(h('p', { class: 'muted small' }, 'Tutto è ricavato dai movimenti del conto: vedi quanto hai versato e ritirato, non quanto valgono oggi gli investimenti.'));
+  if (cands.length) {
+    main.append(h('button', { class: 'banner', onclick: () => document.getElementById('invest-check')?.scrollIntoView({ behavior: 'smooth' }) },
+      cands.length === 1 ? '1 bonifico grande da verificare: potrebbero essere soldi spostati per investire' : `${cands.length} bonifici grandi da verificare: potrebbero essere soldi spostati per investire`, h('span', { 'aria-hidden': 'true' }, ' ↓')));
+  }
+  const months = s.months || 1;
+  const pac = inv.byCat['PAC e fondi'] || { out: 0, back: 0 };
+  const bon = inv.byCat['Bonifici per investire'] || { out: 0, back: 0 };
+  main.append(h('section', { class: 'tiles' },
+    statTile('Versato netto', euro(inv.net), `${euro(inv.totalOut)} versati, ${euro(inv.totalBack)} rientrati`),
+    statTile('In media al mese', euro(inv.net / months), s.savings > 0 ? `${pct(inv.net / s.savings)} del risparmio` : `in ${s.months} mesi`),
+    statTile('PAC e fondi Intesa', euro(pac.out - pac.back), 'causale di investimento sul conto'),
+    statTile('Bonifici per investire', euro(bon.out - bon.back), 'verso broker o altri conti')));
+
+  const css = getComputedStyle(document.documentElement);
+  const c3 = css.getPropertyValue('--series-3').trim();
+  main.append(chartCard('Versato netto nel tempo', 'Somma progressiva di versamenti meno disinvestimenti. I gradini sono i bonifici da migliaia di euro, la pendenza costante sono i PAC.', null,
+    (box) => lineChart(box, { months: series.map((r) => r.month), bands: phaseBands(), label: 'Versato netto cumulato', series: [
+      { name: 'Versato netto', color: c3, area: true, values: series.map((r) => r.cumInvested) }],
+      extraTip: (i) => [{ name: 'nel mese', value: euro(series[i].invested) }] })));
+
+  main.append(h('section', { class: 'card' },
+    h('h2', {}, 'Piani di accumulo'),
+    inv.plans.length ? h('p', { class: 'muted' }, 'Versamenti con la stessa causale ripetuti almeno tre volte.') : h('p', { class: 'muted' }, 'Nessun versamento ricorrente riconosciuto in questo periodo. Se ne hai, controlla che i movimenti siano nella categoria “PAC e fondi”.'),
+    inv.plans.length ? h('div', { class: 'table-wrap' }, h('table', { class: 'table' },
+      h('thead', {}, h('tr', {}, h('th', {}, 'Piano'), h('th', {}, 'Periodo'), h('th', { class: 'num' }, 'Rate'), h('th', { class: 'num' }, 'Rata tipica'), h('th', { class: 'num' }, 'Totale'))),
+      h('tbody', {}, ...inv.plans.map((p) => h('tr', {},
+        h('td', { class: 'wrap' }, p.name.toLowerCase().replace(/(^|\s)\S/g, (c) => c.toUpperCase())), h('td', {}, `${fmtDate(p.first).slice(3)} – ${fmtDate(p.last).slice(3)}`),
+        h('td', { class: 'num' }, String(p.count)), h('td', { class: 'num' }, euro(p.typical)), h('td', { class: 'num' }, euro(p.total))))),
+      h('tfoot', {}, h('tr', {}, h('td', {}, 'Totale PAC'), h('td', {}), h('td', { class: 'num' }, String(inv.plans.reduce((a, p) => a + p.count, 0))), h('td', {}),
+        h('td', { class: 'num' }, euro(inv.plans.reduce((a, p) => a + p.total, 0))))))) : null));
+
+  main.append(h('section', { class: 'card' },
+    h('h2', {}, 'Versamenti una tantum'),
+    h('p', { class: 'muted' }, 'Bonifici e sottoscrizioni che non fanno parte di un piano, dal più grande. Tocca per correggere.'),
+    inv.oneOff.length ? h('div', { class: 'tx-list' }, ...inv.oneOff.slice(0, 25).map((t) => txButton(t))) : h('p', { class: 'muted' }, 'Nessuno in questo periodo.')));
+
+  if (inv.byYear.length) {
+    main.append(h('section', { class: 'card' },
+      h('h2', {}, 'Per anno'),
+      h('div', { class: 'table-wrap' }, h('table', { class: 'table' },
+        h('thead', {}, h('tr', {}, h('th', {}, 'Anno'), ...INVEST_CATEGORIES.map((c) => h('th', { class: 'num' }, c)), h('th', { class: 'num' }, 'Netto'))),
+        h('tbody', {}, ...inv.byYear.map((y) => h('tr', {}, h('td', {}, y.year),
+          ...INVEST_CATEGORIES.map((c) => h('td', { class: 'num' }, euro(y.byCat[c] || 0))), h('td', { class: 'num' }, euro(y.net)))))))));
+  }
+
+  main.append(h('section', { class: 'card', id: 'invest-check' },
+    h('h2', {}, 'Bonifici grandi da verificare'),
+    h('p', { class: 'muted' }, 'Bonifici in uscita da 1.000 € in su non classificati come investimento. Se uno è un trasferimento verso un tuo conto per investire, segnalo: puoi anche creare una regola sul beneficiario o sull\'IBAN, così i prossimi vengono riconosciuti da soli.'),
+    cands.length ? h('div', { class: 'tx-list' }, ...cands.slice(0, 30).map((t) => h('div', { class: 'cand' },
+      txButton(t),
+      h('div', { class: 'btn-row' },
+        h('button', { class: 'btn small primary', onclick: () => txDialog(t, 'Bonifici per investire') }, 'È un investimento'),
+        h('button', { class: 'btn small', onclick: async () => { t.investReviewed = true; await db.putMany('tx', [t]); render(); } }, 'Non lo è'))))) : h('p', { class: 'muted' }, 'Niente da verificare.')));
+}
+
+function txButton(t) {
+  const kind = categoryKind(t.category, t.amount);
+  return h('button', { class: 'tx', onclick: () => txDialog(t) },
+    h('div', { class: 'tx-main' },
+      h('div', { class: 'tx-title' }, t.op || t.details || '(senza descrizione)'),
+      h('div', { class: 'tx-sub' }, `${fmtDate(t.date)} · `, h('span', { class: `cat ${t.category ? '' : 'cat-none'} ${kind === 'escluso' ? 'cat-excl' : ''}` }, t.category || UNCATEGORIZED))),
+    h('div', { class: `tx-amount ${t.amount > 0 ? 'pos' : ''}` }, euro(t.amount, 2)));
+}
+
 function renderList(main) {
   if (!state.txs.length) return emptyState(main);
   const uncat = state.txs.filter((t) => !t.category).length;
@@ -298,11 +378,11 @@ function renderList(main) {
   drawItems();
 }
 
-function txDialog(t) {
+function txDialog(t, preset) {
   const cat = h('select', { class: 'select' }, h('option', { value: '' }, UNCATEGORIZED),
-    ...['spesa', 'entrata', 'escluso'].map((k) => h('optgroup', { label: { spesa: 'Uscite', entrata: 'Entrate', escluso: 'Non contano' }[k] },
+    ...['spesa', 'entrata', 'investimento', 'escluso'].map((k) => h('optgroup', { label: { spesa: 'Uscite', entrata: 'Entrate', investimento: 'Investimenti (risparmio)', escluso: 'Non contano' }[k] },
       ...CATEGORIES.filter((c) => c.kind === k).map((c) => h('option', { value: c.name }, c.name)))));
-  cat.value = t.category || '';
+  cat.value = preset || t.category || '';
   const note = h('input', { class: 'input', value: t.note || '', placeholder: 'Nota (facoltativa)' });
   const kw = suggestKeyword(t);
   const makeRule = h('input', { type: 'checkbox', checked: !!kw });
@@ -479,7 +559,7 @@ function renderRules(main) {
   main.append(
     h('section', { class: 'card' },
       h('h2', {}, 'Le tue regole'),
-      h('p', { class: 'muted' }, 'Vincono sulle regole predefinite; le scelte fatte a mano su un singolo movimento vincono su tutto. Per i rimborsi con la tua ragazza crea una regola con il suo nome e la categoria “Rimborsi tra noi”: quello che ricevi riduce la spesa, quello che mandi la aumenta.'),
+      h('p', { class: 'muted' }, 'Vincono sulle regole predefinite; le scelte fatte a mano su un singolo movimento vincono su tutto. Per i rimborsi con la tua ragazza crea una regola con il suo nome e la categoria “Rimborsi tra noi”: quello che ricevi riduce la spesa, quello che mandi la aumenta. Per i bonifici verso un tuo conto usato per investire, crea una regola con l\'IBAN o il nome del beneficiario e la categoria “Bonifici per investire”: diventano risparmio investito, non spesa.'),
       h('div', { class: 'form inline' }, pattern, cat,
         h('button', { class: 'btn primary', onclick: async () => {
           if (!pattern.value.trim()) return toast('Scrivi il testo da cercare.');
@@ -496,7 +576,7 @@ function renderRules(main) {
         } }, 'Elimina')))) : h('p', { class: 'muted' }, 'Nessuna regola personale.')),
     h('section', { class: 'card' },
       h('details', {}, h('summary', {}, `Regole predefinite (${DEFAULT_RULES.length})`),
-        h('div', { class: 'rule-list' }, ...DEFAULT_RULES.map((r) => h('div', { class: 'rule' }, h('span', { class: 'mono' }, r.pattern.trim()), h('span', { 'aria-hidden': 'true' }, '→'), h('span', {}, r.category)))))),
+        h('div', { class: 'rule-list' }, ...DEFAULT_RULES.map((r) => h('div', { class: 'rule' }, h('span', { class: 'mono' }, r.pattern instanceof RegExp ? String(r.pattern) : r.pattern.trim()), h('span', { 'aria-hidden': 'true' }, '→'), h('span', {}, r.category)))))),
     h('section', { class: 'card' },
       h('h2', {}, 'Zona pericolosa'),
       h('p', { class: 'muted' }, 'Cancella tutti i movimenti, le regole e le fasi da questo dispositivo. Esporta prima un backup.'),
@@ -535,12 +615,13 @@ function go(view) {
 async function init() {
   document.querySelectorAll('.tab').forEach((b) => b.addEventListener('click', () => go(b.dataset.view)));
   const v = location.hash.slice(1);
-  if (['overview', 'phases', 'list', 'import', 'rules'].includes(v)) state.view = v;
+  if (['overview', 'phases', 'invest', 'list', 'data'].includes(v)) state.view = v;
+  if (['import', 'rules'].includes(v)) state.view = 'data';
   await load();
   db.requestPersistence();
   render();
   let rt;
-  window.addEventListener('resize', () => { clearTimeout(rt); rt = setTimeout(() => { if (['overview', 'phases'].includes(state.view)) render(); }, 200); });
+  window.addEventListener('resize', () => { clearTimeout(rt); rt = setTimeout(() => { if (['overview', 'phases', 'invest'].includes(state.view)) render(); }, 200); });
   window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', render);
   if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
 }
