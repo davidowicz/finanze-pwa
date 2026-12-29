@@ -651,7 +651,7 @@ function renderImport(main) {
       note('Scegli uno o più estratti conto e rendiconti titoli, anche tutti insieme: la PWA riconosce il tipo di documento e salta quelli già importati. Ogni estratto viene controllato con il saldo iniziale e finale, ogni rendiconto con il suo controvalore totale. Le conferme dei PAC e gli altri documenti degli investimenti vengono riconosciuti e saltati: i loro dati sono già nei rendiconti.'),
       h('button', { class: 'btn primary', onclick: () => filePdf.click() }, 'Importa PDF'), filePdf,
       h('div', { id: 'import-report' })),
-    expectedCard(),
+    expectedCard() || '', // append(null) scriverebbe "null" nella pagina
     driveCard(),
     h('section', { class: 'card' },
       h('h2', {}, 'Excel della lista movimenti (facoltativo)'),
