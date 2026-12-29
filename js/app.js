@@ -132,13 +132,20 @@ function statTile(label, value, sub) {
   return h('div', { class: 'tile' }, h('div', { class: 'tile-label' }, label), h('div', { class: 'tile-value' }, value), sub ? h('div', { class: 'tile-sub' }, sub) : null);
 }
 
+// Spiegazioni lunghe: sul telefono stanno dietro una riga da toccare, sul PC si leggono subito.
+function note(text, label = 'Come funziona') {
+  if (text.length <= 100) return h('p', { class: 'muted' }, text);
+  if (window.matchMedia('(min-width: 720px)').matches) return h('p', { class: 'muted' }, text);
+  return h('details', { class: 'note' }, h('summary', {}, label), h('p', { class: 'muted' }, text));
+}
+
 function legend(items) {
   return h('div', { class: 'legend' }, ...items.map((i) => h('span', { class: 'legend-item' }, h('span', { class: 'legend-key', style: `background:${i.color}` }), i.name)));
 }
 
 function chartCard(title, subtitle, legendItems, drawFn) {
   const box = h('div', { class: 'chart' });
-  const card = h('section', { class: 'card' }, h('h2', {}, title), subtitle ? h('p', { class: 'muted' }, subtitle) : null, legendItems ? legend(legendItems) : null, box);
+  const card = h('section', { class: 'card' }, h('h2', {}, title), subtitle ? note(subtitle, 'Come si legge') : null, legendItems ? legend(legendItems) : null, box);
   requestAnimationFrame(() => drawFn(box));
   card._draw = () => drawFn(box);
   return card;
@@ -221,7 +228,7 @@ function salaryCard(from, to, color) {
   const rows = sal.rows.filter((r) => inRange(r.month));
   const card = h('section', { class: 'card' }, h('h2', {}, 'Stipendio e scatti'));
   if (!rows.length) { card.append(h('p', { class: 'muted' }, 'Nessuno stipendio nel periodo. Gli stipendi sono i movimenti nella categoria “Stipendio”.')); return card; }
-  card.append(h('p', { class: 'muted' }, 'Netto accreditato per mese di competenza. Uno scatto è una variazione che resta anche il mese dopo; tredicesime, conguagli e arretrati sono una tantum.'));
+  card.append(note('Netto accreditato per mese di competenza. Uno scatto è una variazione che resta anche il mese dopo; tredicesime, conguagli e arretrati sono una tantum.'));
   const have = [...new Set(rows.map((r) => r.month))].sort();
   const months = monthRange(have[0], have.at(-1));
   const box = h('div', { class: 'chart' });
@@ -280,7 +287,7 @@ function renderPhases(main) {
 
     const groupCard = h('section', { class: 'card' },
       h('h2', {}, 'Uscite al mese per gruppo'),
-      h('p', { class: 'muted' }, 'Casa = affitto e utenze. Essenziali = spesa, trasporti, auto, salute, tasse. Discrezionali = ristoranti, delivery, svago, shopping, abbonamenti, regali.'));
+      note('Casa = affitto e utenze. Essenziali = spesa, trasporti, auto, salute, tasse. Discrezionali = ristoranti, delivery, svago, shopping, abbonamenti, regali.'));
     const c2 = css.getPropertyValue('--series-2').trim();
     const draws = [];
     const groupMax = Math.max(0, ...stats.flatMap((p) => GROUPS.map((g) => p.byGroup[g])));
@@ -298,7 +305,7 @@ function renderPhases(main) {
     allCats.sort((a, b) => stats.reduce((s, p) => s + catVal(p, b), 0) - stats.reduce((s, p) => s + catVal(p, a), 0));
     main.append(h('section', { class: 'card' },
       h('details', {}, h('summary', {}, 'Dettaglio per categoria (€/mese)'),
-        h('div', { class: 'table-wrap' }, h('table', { class: 'table' },
+        h('div', { class: 'table-wrap' }, h('table', { class: 'table sticky-col' },
           h('thead', {}, h('tr', {}, h('th', {}, 'Categoria'), ...stats.map((p) => h('th', { class: 'num' }, p.name)))),
           h('tbody', {}, ...allCats.map((c) => h('tr', {}, h('td', {}, c), ...stats.map((p) => h('td', { class: 'num' }, euro(catVal(p, c))))))))))));
   }
@@ -307,12 +314,10 @@ function renderPhases(main) {
   const list = h('div', { class: 'phase-list' }, ...state.phases.slice().sort((a, b) => (a.start < b.start ? -1 : 1)).map((p) =>
     h('div', { class: 'phase-row' },
       h('div', {}, h('strong', {}, p.name), h('div', { class: 'muted' }, `${fmtDate(p.start)} – ${p.end ? fmtDate(p.end) : 'in corso'}`)),
-      h('div', { class: 'row-actions' },
-        h('button', { class: 'btn small', onclick: () => phaseDialog(p) }, 'Modifica'),
-        h('button', { class: 'btn small ghost', onclick: async () => { if (confirm(`Eliminare la fase “${p.name}”?`)) { await db.remove('phases', p.id); state.phases = state.phases.filter((x) => x.id !== p.id); render(); } } }, 'Elimina')))));
+      h('button', { class: 'btn small', 'aria-label': `Modifica ${p.name}`, onclick: () => phaseDialog(p) }, 'Modifica'))));
   main.append(h('section', { class: 'card' },
     h('h2', {}, 'Le tue fasi'),
-    state.phases.length ? null : h('p', { class: 'muted' }, 'Aggiungi le fasi della tua vita (stage, assegno di ricerca, lavoro attuale...) con le date di inizio e fine: tutti i confronti partono da qui.'),
+    state.phases.length ? null : note('Aggiungi le fasi della tua vita (stage, assegno di ricerca, lavoro attuale...) con le date di inizio e fine: tutti i confronti partono da qui.'),
     list,
     h('button', { class: 'btn primary', onclick: () => phaseDialog(null) }, 'Aggiungi fase')));
 }
@@ -331,7 +336,13 @@ function phaseDialog(p) {
     state.phases = [...state.phases.filter((x) => x.id !== item.id), item];
     render();
     return true;
-  });
+  }, p ? async () => {
+    if (!confirm(`Eliminare la fase “${p.name}”?`)) return false;
+    await db.remove('phases', p.id);
+    state.phases = state.phases.filter((x) => x.id !== p.id);
+    render();
+    return true;
+  } : null);
 }
 
 function filteredTxs() {
@@ -383,7 +394,7 @@ function renderInvest(main) {
 
   main.append(h('section', { class: 'card' },
     h('h2', {}, 'Piani di accumulo'),
-    inv.plans.length ? h('p', { class: 'muted' }, 'Versamenti con la stessa causale ripetuti almeno tre volte.') : h('p', { class: 'muted' }, 'Nessun versamento ricorrente riconosciuto in questo periodo. Se ne hai, controlla che i movimenti siano nella categoria “PAC e fondi”.'),
+    inv.plans.length ? h('p', { class: 'muted' }, 'Versamenti con la stessa causale ripetuti almeno tre volte.') : note('Nessun versamento ricorrente riconosciuto in questo periodo. Se ne hai, controlla che i movimenti siano nella categoria “PAC e fondi”.'),
     inv.plans.length ? h('div', { class: 'table-wrap' }, h('table', { class: 'table' },
       h('thead', {}, h('tr', {}, h('th', {}, 'Piano'), h('th', {}, 'Periodo'), h('th', { class: 'num' }, 'Rate'), h('th', { class: 'num' }, 'Rata tipica'), h('th', { class: 'num' }, 'Totale'))),
       h('tbody', {}, ...inv.plans.map((p) => h('tr', {},
@@ -408,7 +419,7 @@ function renderInvest(main) {
 
   main.append(h('section', { class: 'card', id: 'invest-check' },
     h('h2', {}, 'Bonifici grandi da verificare'),
-    h('p', { class: 'muted' }, 'Bonifici in uscita da 1.000 € in su non classificati come investimento. Se uno è un trasferimento verso un tuo conto per investire, segnalo: puoi anche creare una regola sul beneficiario o sull\'IBAN, così i prossimi vengono riconosciuti da soli.'),
+    note('Bonifici in uscita da 1.000 € in su non classificati come investimento. Se uno è un trasferimento verso un tuo conto per investire, segnalo: puoi anche creare una regola sul beneficiario o sull\'IBAN, così i prossimi vengono riconosciuti da soli.'),
     cands.length ? h('div', { class: 'tx-list' }, ...cands.slice(0, 30).map((t) => h('div', { class: 'cand' },
       txButton(t),
       h('div', { class: 'btn-row' },
@@ -449,7 +460,7 @@ function portfolioCard(pf) {
 
   box.append(h('section', { class: 'card' },
     h('h2', {}, `Cosa c'è nel dossier al ${fmtDate(pf.latest.periodEnd)}`),
-    h('div', { class: 'table-wrap' }, h('table', { class: 'table' },
+    h('div', { class: 'table-wrap' }, h('table', { class: 'table stack' },
       h('thead', {}, h('tr', {}, h('th', {}, 'Strumento'), h('th', { class: 'num' }, 'Valore'), h('th', { class: 'num' }, 'Versato'), h('th', { class: 'num' }, 'Guadagno'))),
       h('tbody', {}, ...pf.holdings.map((x) => h('tr', {},
         h('td', { class: 'wrap' }, prettyName(x.name), h('div', { class: 'muted small' }, `${x.kind}${x.isin ? ` · ${x.isin}` : ''} · ${x.qty.toLocaleString('it-IT')} ${x.kind === 'fondo' ? 'quote' : 'pezzi'}`)),
@@ -475,13 +486,13 @@ function portfolioCard(pf) {
       ? `Dopo il ${fmtDate(pf.latest.periodEnd)} il conto mostra ${pf.after.length} versamenti per ${euro(-pf.after.reduce((a, t) => a + t.amount, 0))}: entreranno nel prossimo rendiconto.`
       : `Il conto arriva al ${fmtDate(lastBank)}, il dossier al ${fmtDate(pf.latest.periodEnd)}: il valore aggiornato arriva col prossimo rendiconto.`) : null,
     pf.outside.length ? h('div', {},
-      h('h3', {}, 'Investimenti fuori dal dossier'),
+      h('h3', { class: 'subhead' }, 'Investimenti fuori dal dossier'),
       h('p', { class: 'muted small' }, `Dal ${fmtDate(pf.reports[0].periodStart)} sono usciti dal conto ${euro(-pf.outside.reduce((a, t) => a + t.amount, 0))} per investire altrove (bonifici verso altri conti o broker): qui se ne vede solo l'uscita, non il valore.`),
       h('div', { class: 'tx-list' }, ...pf.outside.map((t) => txButton(t)))) : null,
     pf.stampDuty ? h('p', { class: 'muted small' }, `Imposta di bollo sul dossier pagata dal conto: ${euro(pf.stampDuty, 2)}.`) : null,
     h('details', {},
       h('summary', {}, `Tutti i movimenti del dossier (${pf.moves.length})`),
-      h('div', { class: 'table-wrap' }, h('table', { class: 'table compact' },
+      h('div', { class: 'table-wrap' }, h('table', { class: 'table compact moves' },
         h('thead', {}, h('tr', {}, h('th', {}, 'Data'), h('th', {}, 'Strumento'), h('th', { class: 'num' }, 'Importo'), h('th', {}, 'Nel conto'))),
         h('tbody', {}, ...pf.moves.slice().reverse().map((m) => h('tr', {},
           h('td', {}, fmtDate(m.date)), h('td', { class: 'wrap' }, `${prettyName(m.name)} · ${m.op.toLowerCase()}`),
@@ -511,7 +522,7 @@ function renderList(main) {
     onclick: () => { state.filter.only = state.filter.only === 'uncat' ? '' : 'uncat'; state.listLimit = 150; render(); } }, `Da categorizzare (${uncat})`);
   const box = h('div', { class: 'tx-list' });
   const summary = h('p', { class: 'muted' });
-  main.append(h('div', { class: 'filters' }, search, catSel, chip), summary, box);
+  main.append(h('div', { class: 'filters list-filters' }, search, catSel, chip), summary, box);
 
   function drawItems() {
     const items = filteredTxs();
@@ -637,14 +648,14 @@ function renderImport(main) {
   main.append(
     h('section', { class: 'card' },
       h('h2', {}, 'PDF di Intesa'),
-      h('p', { class: 'muted' }, 'Scegli uno o più estratti conto e rendiconti titoli, anche tutti insieme: la PWA riconosce il tipo di documento e salta quelli già importati. Ogni estratto viene controllato con il saldo iniziale e finale, ogni rendiconto con il suo controvalore totale. Le conferme dei PAC e gli altri documenti degli investimenti vengono riconosciuti e saltati: i loro dati sono già nei rendiconti.'),
+      note('Scegli uno o più estratti conto e rendiconti titoli, anche tutti insieme: la PWA riconosce il tipo di documento e salta quelli già importati. Ogni estratto viene controllato con il saldo iniziale e finale, ogni rendiconto con il suo controvalore totale. Le conferme dei PAC e gli altri documenti degli investimenti vengono riconosciuti e saltati: i loro dati sono già nei rendiconti.'),
       h('button', { class: 'btn primary', onclick: () => filePdf.click() }, 'Importa PDF'), filePdf,
       h('div', { id: 'import-report' })),
     expectedCard(),
     driveCard(),
     h('section', { class: 'card' },
       h('h2', {}, 'Excel della lista movimenti (facoltativo)'),
-      h('p', { class: 'muted' }, 'Serve solo per vedere i mesi non ancora coperti da un estratto conto. Quando poi importi l\'estratto conto dello stesso periodo, i movimenti già arrivati dall\'Excel vengono riconosciuti e non raddoppiano.'),
+      note('Serve solo per vedere i mesi non ancora coperti da un estratto conto. Quando poi importi l\'estratto conto dello stesso periodo, i movimenti già arrivati dall\'Excel vengono riconosciuti e non raddoppiano.'),
       h('button', { class: 'btn', onclick: () => fileExcel.click() }, 'Importa Excel Intesa'), fileExcel),
     h('section', { class: 'card' },
       h('h2', {}, 'Regole, fasi e backup'),
@@ -720,7 +731,7 @@ function driveCard() {
   };
   return h('section', { class: 'card' },
     h('h2', {}, 'Cartella Google Drive'),
-    h('p', { class: 'muted' }, 'Indica la cartella principale (es. “finanze”). Sincronizza legge la cartella e le sue sottocartelle (tranne quelle che iniziano con _) e importa solo i PDF nuovi o cambiati. Quando importi PDF dal telefono, la PWA può anche archiviarli qui, già divisi per tipo: la prima volta Google chiede il permesso di scrittura. Configurazione nel README, sezione “Google Drive”.'),
+    note('Indica la cartella principale (es. “finanze”). Sincronizza legge la cartella e le sue sottocartelle (tranne quelle che iniziano con _) e importa solo i PDF nuovi o cambiati. Quando importi PDF dal telefono, la PWA può anche archiviarli qui, già divisi per tipo: la prima volta Google chiede il permesso di scrittura. Configurazione nel README, sezione “Google Drive”.'),
     h('div', { class: 'form' }, h('label', {}, 'ID client OAuth', clientId), h('label', {}, 'Cartella', folder)),
     h('div', { class: 'btn-row' },
       h('button', { class: 'btn primary', onclick: async () => { await save(); await syncDrive(); } }, 'Sincronizza'),
@@ -1066,7 +1077,7 @@ function renderRules(main) {
   for (const t of state.txs) if (t.category) used.set(t.category, (used.get(t.category) || 0) + 1);
   main.append(h('section', { class: 'card' },
     h('h2', {}, 'Le tue categorie'),
-    h('p', { class: 'muted' }, 'Si aggiungono a quelle predefinite. Puoi crearle anche dalla scheda di un movimento, scegliendo “+ Nuova categoria…”.'),
+    note('Si aggiungono a quelle predefinite. Puoi crearle anche dalla scheda di un movimento, scegliendo “+ Nuova categoria…”.'),
     customCategories().length ? h('div', { class: 'rule-list' }, ...customCategories().map((c) => h('div', { class: 'rule' },
       h('span', {}, c.name), h('span', { class: 'muted small' }, KIND_LABELS[c.kind] + (c.kind === 'entrata' && c.incomeType === 'lavoro' ? ', lavoro' : '')),
       h('span', { class: 'muted small' }, `${used.get(c.name) || 0} movimenti`),
@@ -1079,7 +1090,7 @@ function renderRules(main) {
   main.append(
     h('section', { class: 'card' },
       h('h2', {}, 'Le tue regole'),
-      h('p', { class: 'muted' }, 'Vincono sulle regole predefinite; le scelte fatte a mano su un singolo movimento vincono su tutto. Per i rimborsi con la tua ragazza crea una regola con il suo nome e la categoria “Rimborsi tra noi”: quello che ricevi riduce la spesa, quello che mandi la aumenta. Per i bonifici verso un tuo conto usato per investire, crea una regola con l\'IBAN o il nome del beneficiario e la categoria “Bonifici per investire”: diventano risparmio investito, non spesa.'),
+      note('Vincono sulle regole predefinite; le scelte fatte a mano su un singolo movimento vincono su tutto. Per i rimborsi con la tua ragazza crea una regola con il suo nome e la categoria “Rimborsi tra noi”: quello che ricevi riduce la spesa, quello che mandi la aumenta. Per i bonifici verso un tuo conto usato per investire, crea una regola con l\'IBAN o il nome del beneficiario e la categoria “Bonifici per investire”: diventano risparmio investito, non spesa.'),
       h('div', { class: 'form inline' }, pattern, cat,
         h('button', { class: 'btn primary', onclick: async () => {
           if (!pattern.value.trim()) return toast('Scrivi il testo da cercare.');
@@ -1108,11 +1119,12 @@ function renderRules(main) {
 }
 
 // ---------- Dialog generico ----------
-function openDialog(title, body, onSave) {
+function openDialog(title, body, onSave, onDelete) {
   const dlg = $('#dialog');
   dlg.replaceChildren(h('form', { method: 'dialog', class: 'dialog-inner' },
-    h('h2', {}, title), body,
-    h('div', { class: 'btn-row end' },
+    h('h2', { tabindex: '-1', autofocus: true }, title), h('div', { class: 'dialog-body' }, body),
+    h('div', { class: 'btn-row end dialog-actions' },
+      onDelete ? h('button', { class: 'btn danger', type: 'button', onclick: async () => { if (await onDelete()) dlg.close(); } }, 'Elimina') : null,
       h('button', { class: 'btn ghost', value: 'cancel', formnovalidate: true }, 'Annulla'),
       h('button', { class: 'btn primary', value: 'save' }, 'Salva'))));
   const form = dlg.querySelector('form');
@@ -1126,22 +1138,37 @@ function openDialog(title, body, onSave) {
 
 // ---------- Avvio ----------
 function go(view) {
+  // Il tasto Indietro di Android riporta alla Panoramica prima di chiudere l'app.
+  if (view !== state.view) {
+    if (view === 'overview' && history.state?.fromOverview) history.back();
+    else if (state.view === 'overview') history.pushState({ fromOverview: true }, '', `#${view}`);
+    else history.replaceState(history.state, '', `#${view}`);
+  }
   state.view = view;
-  if (location.hash !== `#${view}`) history.replaceState(null, '', `#${view}`);
   render();
   window.scrollTo(0, 0);
 }
 
+function viewFromHash() {
+  const v = location.hash.slice(1);
+  if (['import', 'rules'].includes(v)) return 'data';
+  return ['overview', 'phases', 'invest', 'list', 'data'].includes(v) ? v : 'overview';
+}
+
 async function init() {
   document.querySelectorAll('.tab').forEach((b) => b.addEventListener('click', () => go(b.dataset.view)));
-  const v = location.hash.slice(1);
-  if (['overview', 'phases', 'invest', 'list', 'data'].includes(v)) state.view = v;
-  if (['import', 'rules'].includes(v)) state.view = 'data';
+  state.view = viewFromHash();
+  window.addEventListener('popstate', () => {
+    const v = viewFromHash();
+    if (v === state.view) return;
+    state.view = v; render(); window.scrollTo(0, 0);
+  });
   await load();
   db.requestPersistence();
   render();
-  let rt;
-  window.addEventListener('resize', () => { clearTimeout(rt); rt = setTimeout(() => { if (['overview', 'phases', 'invest'].includes(state.view)) render(); }, 200); });
+  // Su Android la barra degli indirizzi e la tastiera cambiano solo l'altezza: si ridisegna solo se cambia la larghezza.
+  let rt, lastW = window.innerWidth;
+  window.addEventListener('resize', () => { if (window.innerWidth === lastW) return; lastW = window.innerWidth; clearTimeout(rt); rt = setTimeout(() => { if (['overview', 'phases', 'invest'].includes(state.view)) render(); }, 200); });
   window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', render);
   if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
   // Dopo l'installazione sulla schermata Home il controllo in background può diventare disponibile: riprova in silenzio.

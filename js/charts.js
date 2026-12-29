@@ -15,6 +15,14 @@ function text(parent, x, y, str, attrs = {}) {
   return t;
 }
 
+// Accorcia il testo finché non sta in maxW pixel; se resta troppo poco per capirlo lo toglie.
+function fitText(node, maxW, minChars = 0) {
+  const full = node.textContent;
+  let k = full.length;
+  while (node.getComputedTextLength() > maxW && k > 1) node.textContent = `${full.slice(0, --k).trimEnd()}…`;
+  if (k < full.length && k < minChars) node.remove();
+}
+
 export function niceTicks(min, max, count = 4) {
   if (min === max) { max = min + 1; }
   const span = max - min;
@@ -118,8 +126,8 @@ export function lineChart(container, opts) {
     const x0 = Math.max(m.l, X(a) - half), x1 = Math.min(W - m.r, X(z) + half);
     el('rect', { x: x0, y: m.t, width: x1 - x0, height: H - m.t - m.b, class: i % 2 ? 'band band-b' : 'band band-a' }, svg);
     const label = b.label || '';
-    if (x1 - x0 > label.length * 6.2 + 8) text(svg, x0 + 4, m.t - 8, label, { class: 'band-label' });
-    else if (x1 - x0 > 24) text(svg, x0 + 4, m.t - 8, label.slice(0, Math.floor((x1 - x0 - 8) / 6.2)) + '…', { class: 'band-label' });
+    // Fasce strette: niente etichetta, il nome della fase compare toccando il grafico.
+    fitText(text(svg, x0 + 4, m.t - 8, label, { class: 'band-label' }), x1 - x0 - 8 - 2 * half, 7);
   });
 
   // Griglia e asse Y
@@ -189,8 +197,9 @@ export function lineChart(container, opts) {
     return Math.max(0, Math.min(n - 1, Math.round(((x - m.l) / (W - m.l - m.r)) * (n - 1))));
   };
   hit.addEventListener('pointermove', (e) => show(fromEvent(e)));
-  hit.addEventListener('pointerdown', (e) => show(fromEvent(e)));
-  hit.addEventListener('pointerleave', hide);
+  hit.addEventListener('pointerdown', (e) => { show(fromEvent(e)); hit.focus({ preventScroll: true }); });
+  // Col dito il riquadro resta visibile dopo aver alzato il dito: si chiude toccando altrove.
+  hit.addEventListener('pointerleave', (e) => { if (e.pointerType !== 'touch') hide(); });
   hit.addEventListener('focus', () => show(cur));
   hit.addEventListener('blur', hide);
   hit.addEventListener('keydown', (e) => {
@@ -208,9 +217,9 @@ export function hBarChart(container, opts) {
   const { items } = opts;
   if (!items.length) return;
   const W = Math.max(280, container.clientWidth);
-  const rowH = 28, barH = 16, r = 4;
-  const labelW = Math.min(150, Math.round(W * 0.36));
-  const valueW = 64;
+  const rowH = opts.onClick ? 36 : 28, barH = 16, r = 4;
+  const labelW = Math.min(158, Math.round(W * 0.45));
+  const valueW = 60;
   const H = items.length * rowH + 8;
   const minV = Math.min(0, opts.min ?? 0, ...items.map((i) => i.value));
   const maxV = Math.max(0, opts.max ?? 0, ...items.map((i) => i.value));
@@ -228,8 +237,7 @@ export function hBarChart(container, opts) {
     const y = i * rowH + 4;
     const g = el('g', { class: 'bar-row', tabindex: 0 }, svg);
     el('rect', { x: 0, y, width: W, height: rowH, fill: 'transparent' }, g);
-    const lbl = it.label.length > 22 ? it.label.slice(0, 21) + '…' : it.label;
-    text(g, labelW - 8, y + rowH / 2 + 4, lbl, { class: 'bar-label', 'text-anchor': 'end' });
+    fitText(text(g, labelW - 8, y + rowH / 2 + 4, it.label, { class: 'bar-label', 'text-anchor': 'end' }), labelW - 8);
     const end = S(it.value);
     const w = Math.max(2, Math.abs(end - zero));
     const by = y + (rowH - barH) / 2;

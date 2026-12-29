@@ -50,6 +50,16 @@ I movimenti restano nel dispositivo (IndexedDB); il repository contiene solo il 
 
 Apri l'indirizzo in Chrome → menu ⋮ → "Aggiungi a schermata Home" (o "Installa app"). Si apre a schermo intero e funziona anche offline.
 
+Sul telefono (sotto i 600 px di larghezza, provato a 360×780 come il Galaxy S26):
+
+- le spiegazioni lunghe stanno dietro "Come funziona" / "Come si legge";
+- nella scheda Fasi il confronto si scorre di lato, e una fase si elimina da "Modifica";
+- le finestre di modifica salgono dal basso con Annulla e Salva sempre visibili;
+- toccando un grafico i valori del mese restano visibili finché non tocchi altrove;
+- il tasto Indietro riporta alla Panoramica prima di chiudere l'app.
+
+Queste regole sono in fondo a `css/app.css` (blocco "Telefono").
+
 ## Uso
 
 - **Estratti conto:** Dati → "Importa estratti conto PDF" → scegli uno o più PDF, anche tutti quelli della cartella su Google Drive (il selettore di file di Android mostra Drive). Quelli già importati vengono saltati. Ogni estratto viene controllato: saldo iniziale + movimenti deve dare il saldo finale, altrimenti non viene importato. In "Dati presenti" l'app segnala gli estratti mancanti tra uno e l'altro.
