@@ -61,6 +61,7 @@ Apri l'indirizzo in Chrome → menu ⋮ → "Aggiungi a schermata Home" (o "Inst
 - **Entrate:** gli stipendi contano nel mese di competenza ("competenze mese di giugno" accreditate a luglio vanno a giugno). Il tasso di risparmio è calcolato sul reddito da lavoro (stipendi e compensi); aiuti di famiglia, rimborsi e altre entrate sono "entrate straordinarie" e restano fuori dal tasso. I mesi in fondo ai dati senza stipendio ancora arrivato sono esclusi da medie e grafici. La scheda "Stipendio e scatti" separa gli aumenti che durano dagli importi una tantum.
 - **Investimenti ricorrenti e una tantum:** i PAC (stessa causale ripetuta almeno tre volte) sono "PAC al mese"; sottoscrizioni singole e bonifici per investire sono "una tantum".
 - **Fasi:** inserisci nome, inizio e fine di ogni fase nella scheda Fasi; la fase in corso può restare senza fine. Le medie dividono per i mesi che hanno movimenti, quindi un estratto mancante non le abbassa.
+- **Più dispositivi:** ogni dispositivo (e ogni indirizzo: `localhost` e GitHub Pages sono separati) ha i suoi dati. Per allinearli esporta un backup da uno e importalo nell'altro: per ogni regola, fase e categoria scelta a mano vince la modifica più recente, quindi importare un backup vecchio non annulla le correzioni fatte dopo.
 - **Backup:** Importa → "Esporta backup", poi salva il file su Drive. I dati vivono solo nel browser che li ha importati: senza backup, cancellare i dati di Chrome li cancella. Per vedere gli stessi dati sul PC, importa lì lo stesso backup.
 
 ## Google Drive (facoltativo)

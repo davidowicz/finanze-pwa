@@ -318,7 +318,7 @@ function phaseDialog(p) {
   async () => {
     if (!name.value.trim() || !start.value) { toast('Compila nome e data di inizio.'); return false; }
     if (end.value && end.value < start.value) { toast('La fine è prima dell\'inizio.'); return false; }
-    const item = { id: p?.id || uid(), name: name.value.trim(), start: start.value, end: end.value || null };
+    const item = { id: p?.id || uid(), name: name.value.trim(), start: start.value, end: end.value || null, updatedAt: new Date().toISOString() };
     await db.putMany('phases', [item]);
     state.phases = [...state.phases.filter((x) => x.id !== item.id), item];
     render();
@@ -405,7 +405,7 @@ function renderInvest(main) {
       txButton(t),
       h('div', { class: 'btn-row' },
         h('button', { class: 'btn small primary', onclick: () => txDialog(t, 'Bonifici per investire') }, 'È un investimento'),
-        h('button', { class: 'btn small', onclick: async () => { t.investReviewed = true; await db.putMany('tx', [t]); render(); } }, 'Non lo è'))))) : h('p', { class: 'muted' }, 'Niente da verificare.')));
+        h('button', { class: 'btn small', onclick: async () => { t.investReviewed = true; t.categorizedAt = new Date().toISOString(); await db.putMany('tx', [t]); render(); } }, 'Non lo è'))))) : h('p', { class: 'muted' }, 'Niente da verificare.')));
 }
 
 // Nome di un piano: il fondo del dossier se la sigla del conto (es. "LE23") è stata collegata, altrimenti la causale.
@@ -597,16 +597,16 @@ function txDialog(t, preset) {
     if (newCat === '__new__') { newCat = await nc.create(); if (!newCat) return false; }
     t.note = note.value.trim() || undefined;
     if (makeRule.checked && pattern.value.trim() && newCat) {
-      const rule = { id: uid(), pattern: pattern.value.trim(), category: newCat, createdAt: new Date().toISOString() };
+      const rule = { id: uid(), pattern: pattern.value.trim(), category: newCat, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
       await db.putMany('rules', [rule]);
       state.rules.unshift(rule);
       // Il movimento da cui nasce la regola tiene la scelta anche se il testo della regola non lo copre.
-      t.category = newCat; t.categorySource = 'manual';
+      t.category = newCat; t.categorySource = 'manual'; t.categorizedAt = new Date().toISOString();
       await db.putMany('tx', [t]);
       const n = await recategorizeAll();
       toast(`Regola creata: ${n} movimenti aggiornati.`);
     } else {
-      t.category = newCat; t.categorySource = newCat ? 'manual' : 'none';
+      t.category = newCat; t.categorySource = newCat ? 'manual' : 'none'; t.categorizedAt = new Date().toISOString();
       if (!newCat) { const r = categorize({ ...t, categorySource: 'none' }, state.rules); t.category = r.category; t.categorySource = r.categorySource; }
       await db.putMany('tx', [t]);
     }
@@ -866,22 +866,36 @@ async function importJson(file) {
   try {
     const data = JSON.parse(await file.text());
     if (data.app !== APP_ID || !Array.isArray(data.transactions)) throw new Error('Non è un file storico o di backup di questa app.');
-    const existing = new Set(state.txs.map((t) => t.id));
-    const fresh = data.transactions.filter((t) => t && t.id && t.date && typeof t.amount === 'number' && !existing.has(t.id));
-    await db.putMany('tx', fresh);
+    // Unione tra dispositivi: vince sempre la modifica più recente, così importare un backup vecchio
+    // non cancella le correzioni fatte dopo.
+    const stamp = (x) => x?.updatedAt || x?.createdAt || '';
+    const byId = new Map(state.txs.map((t) => [t.id, t]));
+    const fresh = [], changedTx = [];
+    for (const t of data.transactions) {
+      if (!t || !t.id || !t.date || typeof t.amount !== 'number') continue;
+      const cur = byId.get(t.id);
+      if (!cur) { fresh.push(t); continue; }
+      let changed = false;
+      if (t.categorySource === 'manual' && (cur.categorySource !== 'manual' || (t.categorizedAt || '') > (cur.categorizedAt || ''))) {
+        Object.assign(cur, { category: t.category, categorySource: 'manual', categorizedAt: t.categorizedAt, note: t.note });
+        changed = true;
+      }
+      if (t.investReviewed && !cur.investReviewed) { cur.investReviewed = true; changed = true; }
+      if (changed) changedTx.push(cur);
+    }
+    await db.putMany('tx', [...fresh, ...changedTx]);
     state.txs.push(...fresh);
-    // Le regole con lo stesso id vengono aggiornate: così un file di regole corretto sostituisce la versione vecchia.
-    const incomingRules = (data.rules || []).filter((r) => r.id && r.pattern && r.category);
-    await db.putMany('rules', incomingRules);
-    const inIds = new Set(incomingRules.map((r) => r.id));
-    state.rules = [...state.rules.filter((r) => !inIds.has(r.id)), ...incomingRules]
-      .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
-    const newRules = incomingRules;
-    // Come per le regole, una fase con lo stesso id viene aggiornata con le date del file.
-    const newPhases = (data.phases || []).filter((p) => p.id && p.name && p.start);
-    await db.putMany('phases', newPhases);
-    const phIds = new Set(newPhases.map((p) => p.id));
-    state.phases = [...state.phases.filter((p) => !phIds.has(p.id)), ...newPhases];
+    const mergeNewer = async (store, list, incoming) => {
+      const cur = new Map(list.map((x) => [x.id, x]));
+      const take = incoming.filter((x) => !cur.has(x.id) || stamp(x) >= stamp(cur.get(x.id)));
+      await db.putMany(store, take);
+      const ids = new Set(take.map((x) => x.id));
+      return { merged: [...list.filter((x) => !ids.has(x.id)), ...take], taken: take.length, kept: incoming.length - take.length };
+    };
+    const rr = await mergeNewer('rules', state.rules, (data.rules || []).filter((r) => r.id && r.pattern && r.category));
+    state.rules = rr.merged.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+    const pr = await mergeNewer('phases', state.phases, (data.phases || []).filter((p) => p.id && p.name && p.start));
+    state.phases = pr.merged;
     if (data.meta?.customCategories) { addCustomCategories(data.meta.customCategories); await db.setMeta('customCategories', customCategories()); }
     if (data.meta?.historyCutoff) { state.meta.historyCutoff = data.meta.historyCutoff; await db.setMeta('historyCutoff', data.meta.historyCutoff); }
     if (data.meta?.portfolio) { state.meta.portfolio = { ...data.meta.portfolio, ...state.meta.portfolio }; await db.setMeta('portfolio', state.meta.portfolio); }
@@ -889,7 +903,8 @@ async function importJson(file) {
     await recategorizeAll();
     state.meta.imports.push({ at: new Date().toISOString(), file: file.name, added: fresh.length, duplicates: data.transactions.length - fresh.length });
     await db.setMeta('imports', state.meta.imports);
-    toast(`${fresh.length} movimenti, ${newRules.length} regole e ${newPhases.length} fasi importati.`);
+    const kept = rr.kept + pr.kept;
+    toast(`${fresh.length} movimenti nuovi, ${changedTx.length} categorie corrette, ${rr.taken} regole e ${pr.taken} fasi importate${kept ? `; ${kept} tenute nella versione più recente già presente` : ''}.`);
     render();
   } catch (err) {
     toast(`Import non riuscito: ${err.message || err}`);
@@ -944,7 +959,7 @@ function renderRules(main) {
       h('div', { class: 'form inline' }, pattern, cat,
         h('button', { class: 'btn primary', onclick: async () => {
           if (!pattern.value.trim()) return toast('Scrivi il testo da cercare.');
-          const r = { id: uid(), pattern: pattern.value.trim(), category: cat.value, createdAt: new Date().toISOString() };
+          const r = { id: uid(), pattern: pattern.value.trim(), category: cat.value, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
           await db.putMany('rules', [r]); state.rules.unshift(r);
           const n = await recategorizeAll();
           toast(`Regola aggiunta: ${n} movimenti aggiornati.`); render();
