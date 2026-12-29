@@ -19,7 +19,7 @@ export function parseItAmount(tokens) {
 }
 
 // Spezza ogni frammento di testo di pdf.js in parole, stimando la posizione orizzontale di ciascuna.
-function wordsOf(items, pageHeight) {
+export function wordsOf(items, pageHeight) {
   const out = [];
   for (const it of items) {
     if (!it.str || !it.str.trim()) continue;
@@ -35,7 +35,7 @@ function wordsOf(items, pageHeight) {
   return out;
 }
 
-function groupLines(words, tol = 2.5) {
+export function groupLines(words, tol = 2.5) {
   words.sort((a, b) => a.top - b.top || a.x0 - b.x0);
   const lines = [];
   for (const w of words) {
@@ -54,8 +54,48 @@ function groupLines(words, tol = 2.5) {
  * @param {ArrayBuffer|Uint8Array} data
  * @param {object} pdfjsLib  il modulo pdf.js (getDocument)
  */
+export const openPdf = (data, pdfjsLib) => pdfjsLib.getDocument({ data: data instanceof Uint8Array ? data : new Uint8Array(data), isEvalSupported: false }).promise;
+
+// Righe di testo di tutte le pagine (o delle prime maxPages), già ordinate dall'alto in basso.
+export async function pdfLines(doc, maxPages = Infinity) {
+  const out = [];
+  for (let p = 1; p <= Math.min(doc.numPages, maxPages); p++) {
+    const page = await doc.getPage(p);
+    const { height } = page.getViewport({ scale: 1 });
+    const content = await page.getTextContent();
+    for (const l of groupLines(wordsOf(content.items, height))) out.push({ ...l, page: p });
+  }
+  return out;
+}
+
+// Riconosce il tipo di documento Intesa dalla prima pagina.
+export async function detectPdfType(doc) {
+  const text = (await pdfLines(doc, 2)).map((l) => l.text).join('\n');
+  if (/Dettaglio movimenti del conto corrente|ESTRATTO CONTO N\./.test(text)) return 'estratto-conto';
+  if (/RENDICONTO TITOLI N\./.test(text)) return 'rendiconto-titoli';
+  if (/RENDICONTO COSTI, ONERI E INCENTIVI/.test(text)) return 'rendiconto-costi';
+  if (/VALUTAZIONE PERIODICA DELLA/.test(text)) return 'valutazione-portafoglio';
+  if (/CONFERMA OPERAZIONI IN TITOLI/.test(text)) return 'conferma-titoli';
+  if (/CEDOLE, DIVIDENDI, PROVENTI/.test(text)) return 'eventi-titoli';
+  if (/presa in carico della Disposizione di investimento/i.test(text)) return 'disposizione-investimento';
+  if (/State Street Bank|Eurizon Capital SGR|Gentile Sottoscrittore/.test(text)) return 'conferma-fondi';
+  if (/Indice dei Fondi|IN QUESTO NUMERO/.test(text)) return 'newsletter';
+  return 'altro';
+}
+
+// Documenti degli investimenti che la PWA riconosce ma non usa: tutto ciò che serve è già nel rendiconto titoli.
+export const INVEST_DOC_LABELS = {
+  'rendiconto-costi': 'rendiconto costi e oneri',
+  'valutazione-portafoglio': 'valutazione di coerenza del portafoglio',
+  'conferma-titoli': 'conferma di acquisto titoli',
+  'eventi-titoli': 'cedole o plusvalenze',
+  'disposizione-investimento': 'disposizione di investimento',
+  'conferma-fondi': 'conferma di un fondo o PAC',
+  newsletter: 'newsletter',
+};
+
 export async function parseIntesaPdf(data, pdfjsLib) {
-  const doc = await pdfjsLib.getDocument({ data: data instanceof Uint8Array ? data : new Uint8Array(data), isEvalSupported: false }).promise;
+  const doc = data && data.numPages ? data : await openPdf(data, pdfjsLib);
   const txs = [];
   let start = null, end = null, startDate = null, endDate = null, statementNo = null;
   let inDetail = false, done = false;

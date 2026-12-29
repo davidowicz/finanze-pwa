@@ -61,13 +61,17 @@ async function api(path, accessToken, asBuffer = false) {
   return asBuffer ? new Uint8Array(await res.arrayBuffer()) : res.json();
 }
 
-export async function listPdfs(folderId, accessToken) {
+// PDF della cartella e delle sue sottocartelle (fino a 3 livelli: es. finanze/estratti conto, finanze/investimenti/rendiconti titoli).
+export async function listPdfs(folderId, accessToken, depth = 0) {
   const files = [];
   let pageToken = '';
   do {
-    const q = encodeURIComponent(`'${folderId}' in parents and trashed = false and mimeType = 'application/pdf'`);
-    const r = await api(`/files?q=${q}&fields=nextPageToken,files(id,name,modifiedTime,size,md5Checksum)&pageSize=1000&supportsAllDrives=true&includeItemsFromAllDrives=true${pageToken ? `&pageToken=${pageToken}` : ''}`, accessToken);
-    files.push(...(r.files || []));
+    const q = encodeURIComponent(`'${folderId}' in parents and trashed = false and (mimeType = 'application/pdf' or mimeType = 'application/vnd.google-apps.folder')`);
+    const r = await api(`/files?q=${q}&fields=nextPageToken,files(id,name,mimeType,modifiedTime,size,md5Checksum)&pageSize=1000&supportsAllDrives=true&includeItemsFromAllDrives=true${pageToken ? `&pageToken=${pageToken}` : ''}`, accessToken);
+    for (const f of r.files || []) {
+      if (f.mimeType === 'application/pdf') files.push(f);
+      else if (depth < 3 && !/^_/.test(f.name)) files.push(...await listPdfs(f.id, accessToken, depth + 1)); // le cartelle che iniziano con _ (es. _da_eliminare) sono ignorate
+    }
     pageToken = r.nextPageToken || '';
   } while (pageToken);
   return files;

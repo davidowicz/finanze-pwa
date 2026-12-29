@@ -69,7 +69,7 @@ export const DEFAULT_RULES = [
   // Investimenti: bonifici verso broker o con causale di investimento, poi PAC, fondi e titoli dentro Intesa.
   ...D('Bonifici per investire', 'DIRECTA', 'FINECO', 'SCALABLE', 'TRADE REPUBLIC', 'TRADEREPUBLIC', 'DEGIRO', 'MONEYFARM', 'INTERACTIVE BROKERS', 'XTB', 'BG SAXO', 'WEBANK', 'BINCK', 'TOROS', /BONIFIC.*INVESTIM|INVESTIM.*BONIFIC/),
   ...D('PAC e fondi', 'PIANO DI ACCUMULO', 'PIANO ACCUMULO', 'PIANI DI ACCUMULO', ' PAC ', 'SOTTOSCRIZIONE', 'VERSAMENTO AGGIUNTIVO', 'FONDI COMUNI', 'FONDO COMUNE', 'EURIZON', 'ACQUISTO TITOLI', 'COMPRAVENDITA TITOLI', 'VENDITA TITOLI', 'RIMBORSO QUOTE', 'DISINVESTIM', 'INVESTIMENT', 'INTESA SANPAOLO VITA', 'FIDEURAM', 'GESTIONE PATRIMONIAL', 'POLIZZA VITA'),
-  ...D('Cedole e dividendi', 'CEDOL', 'DIVIDEND'),
+  ...D('Cedole e dividendi', 'CEDOL', 'DIVIDEND', 'PLUSVALENZ'),
   ...D('Rimborso 730', 'RIMBORSO IRPEF', 'RIMBORSI IMPOSTE', ' 730 '),
   ...D('Trasferimenti interni', 'GIROCONTO', 'GIROFONDI', 'CONTO DEPOSITO'),
   ...D('Contanti', 'PRELIEVO'),

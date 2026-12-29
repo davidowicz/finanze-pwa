@@ -128,11 +128,13 @@ export function lineChart(container, opts) {
     text(svg, m.l - 6, Y(t) + 4, euroCompact(t), { class: 'tick', 'text-anchor': 'end' });
   }
   // Asse X: un'etichetta per anno (o per trimestre se il periodo è breve)
+  // Con pochi punti non consecutivi (es. fine trimestre) si etichetta ogni punto, o uno sì e uno no se lo spazio è poco.
   const short = n <= 18;
+  const each = n <= 8 ? ((W - m.l - m.r) / n < 64 ? 2 : 1) : 0;
   months.forEach((mk, i) => {
     const mm = Number(mk.slice(5, 7));
-    if ((short && (mm - 1) % 3 === 0) || (!short && mm === 1)) {
-      text(svg, X(i), H - 8, short ? monthLabel(mk) : mk.slice(0, 4), { class: 'tick', 'text-anchor': 'middle' });
+    if (each ? (n - 1 - i) % each === 0 : (short && (mm - 1) % 3 === 0) || (!short && mm === 1)) {
+      text(svg, X(i), H - 8, short ? monthLabel(mk) : mk.slice(0, 4), { class: 'tick', 'text-anchor': each && i === n - 1 && n > 1 ? 'end' : 'middle' });
     }
   });
 

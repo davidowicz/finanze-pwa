@@ -71,10 +71,12 @@ export function completeUntil(txs) {
 }
 
 // Piani di accumulo: versamenti "PAC e fondi" con la stessa causale (numeri e date tolti) ripetuti almeno 3 volte.
+// Le cifre isolate (date, numeri di deposito) cambiano da una rata all'altra; le sigle come "LE23" no
+// e distinguono i fondi.
 const planKey = (t) => normText(`${t.op} ${t.details}`)
-  .replace(/\d+/g, ' ')
+  .replace(/\b\d+\b/g, ' ')
   .replace(/\b(DEL|AL|ORE|N|NR|RIF|CRO|TRN|DATA|VALUTA|RATA|MESE)\b/g, ' ')
-  .replace(/[^A-Z ]/g, ' ')
+  .replace(/[^A-Z0-9 ]/g, ' ')
   .replace(/\s+/g, ' ')
   .trim()
   .slice(0, 120);

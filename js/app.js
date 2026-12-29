@@ -1,6 +1,7 @@
 import * as db from './db.js';
 import { parseIntesaWorkbook, suggestKeyword, normText } from './intesa.js';
-import { parseIntesaPdf } from './intesa-pdf.js';
+import { parseIntesaPdf, openPdf, detectPdfType, INVEST_DOC_LABELS } from './intesa-pdf.js';
+import { parseRendicontoTitoli, portfolioStats } from './portfolio.js';
 import { CATEGORIES, UNCATEGORIZED, DEFAULT_RULES, INVEST_CATEGORIES, KIND_LABELS, categorize, categoryKind, matchesRule, addCustomCategories, removeCustomCategory, customCategories } from './categories.js';
 import * as drive from './drive.js';
 import { summarize, monthlySeries, phaseStats, dataBounds, GROUPS, monthKey, monthRange, investStats, investCandidates, salaryStats, completeUntil } from './stats.js';
@@ -55,6 +56,7 @@ async function load() {
     historyCutoff: await db.getMeta('historyCutoff', null),
     statements: await db.getMeta('statements', {}),
     drive: await db.getMeta('drive', { clientId: '', folder: '', files: {}, lastSync: null }),
+    portfolio: await db.getMeta('portfolio', {}),
   };
 }
 
@@ -343,7 +345,11 @@ function renderInvest(main) {
   const series = monthlySeries(state.txs, from, to, { ignoreIncomplete: true });
   const cands = investCandidates(state.txs);
   main.append(h('div', { class: 'filters' }, periodSelect()));
-  main.append(h('p', { class: 'muted small' }, 'Tutto è ricavato dai movimenti del conto: vedi quanto hai versato e ritirato, non quanto valgono oggi gli investimenti.'));
+  const pf = portfolioStats(state.meta.portfolio, state.txs);
+  if (pf) main.append(portfolioCard(pf));
+  main.append(h('p', { class: 'muted small' }, pf
+    ? 'Da qui in giù tutto è ricavato dai movimenti del conto, nel periodo scelto: quanto hai versato e ritirato, compresi gli investimenti fuori dal dossier Intesa.'
+    : 'Tutto è ricavato dai movimenti del conto: vedi quanto hai versato e ritirato, non quanto valgono oggi gli investimenti. Importa i rendiconti titoli (scheda Dati) per vedere anche il valore.'));
   if (cands.length) {
     main.append(h('button', { class: 'banner', onclick: () => document.getElementById('invest-check')?.scrollIntoView({ behavior: 'smooth' }) },
       cands.length === 1 ? '1 bonifico grande da verificare: potrebbero essere soldi spostati per investire' : `${cands.length} bonifici grandi da verificare: potrebbero essere soldi spostati per investire`, h('span', { 'aria-hidden': 'true' }, ' ↓')));
@@ -373,7 +379,7 @@ function renderInvest(main) {
     inv.plans.length ? h('div', { class: 'table-wrap' }, h('table', { class: 'table' },
       h('thead', {}, h('tr', {}, h('th', {}, 'Piano'), h('th', {}, 'Periodo'), h('th', { class: 'num' }, 'Rate'), h('th', { class: 'num' }, 'Rata tipica'), h('th', { class: 'num' }, 'Totale'))),
       h('tbody', {}, ...inv.plans.map((p) => h('tr', {},
-        h('td', { class: 'wrap' }, p.name.split(' ').map((w) => (/\d/.test(w) ? w : w.charAt(0) + w.slice(1).toLowerCase())).join(' ')), h('td', {}, `${fmtDate(p.first).slice(3)} – ${fmtDate(p.last).slice(3)}`),
+        h('td', { class: 'wrap' }, planLabel(p, pf)), h('td', {}, `${fmtDate(p.first).slice(3)} – ${fmtDate(p.last).slice(3)}`),
         h('td', { class: 'num' }, String(p.count)), h('td', { class: 'num' }, euro(p.typical)), h('td', { class: 'num' }, euro(p.total))))),
       h('tfoot', {}, h('tr', {}, h('td', {}, 'Totale PAC'), h('td', {}), h('td', { class: 'num' }, String(inv.plans.reduce((a, p) => a + p.count, 0))), h('td', {}),
         h('td', { class: 'num' }, euro(inv.plans.reduce((a, p) => a + p.total, 0))))))) : null));
@@ -400,6 +406,80 @@ function renderInvest(main) {
       h('div', { class: 'btn-row' },
         h('button', { class: 'btn small primary', onclick: () => txDialog(t, 'Bonifici per investire') }, 'È un investimento'),
         h('button', { class: 'btn small', onclick: async () => { t.investReviewed = true; await db.putMany('tx', [t]); render(); } }, 'Non lo è'))))) : h('p', { class: 'muted' }, 'Niente da verificare.')));
+}
+
+// Nome di un piano: il fondo del dossier se la sigla del conto (es. "LE23") è stata collegata, altrimenti la causale.
+function planLabel(p, pf) {
+  const code = Object.keys(pf?.bankCodes || {}).find((c) => p.name.split(' ').includes(c));
+  return code ? `${prettyName(pf.bankCodes[code])} (${code})` : p.name.split(' ').map((w) => (/\d/.test(w) ? w : w.charAt(0) + w.slice(1).toLowerCase())).join(' ');
+}
+const prettyName = (n) => n.split(' ').map((w) => (/\d/.test(w) || w.length <= 3 ? w : w.charAt(0) + w.slice(1).toLowerCase())).join(' ');
+const signed = (v, d = 0) => `${v > 0 ? '+' : ''}${euro(v, d)}`;
+const sPct = (v) => `${v > 0 ? '+' : ''}${(v * 100).toLocaleString('it-IT', { maximumFractionDigits: 1, minimumFractionDigits: 1 })}%`;
+
+// Dossier titoli: valore dai rendiconti trimestrali, versamenti collegati ai movimenti del conto.
+function portfolioCard(pf) {
+  const css = getComputedStyle(document.documentElement);
+  const c1 = css.getPropertyValue('--series-1').trim();
+  const c3 = css.getPropertyValue('--series-3').trim();
+  const income = state.txs.filter((t) => t.date >= pf.reports[0].periodStart && t.category === 'Cedole e dividendi' && t.amount > 0)
+    .reduce((a, t) => a + t.amount, 0);
+  const lastBank = state.txs.reduce((a, t) => (t.date > a ? t.date : a), '');
+  const subsFromBank = pf.subscriptions - pf.switches;
+  const box = h('div');
+  box.append(h('section', { class: 'tiles' },
+    statTile(`Valore al ${fmtDate(pf.latest.periodEnd)}`, euro(pf.value), `dossier titoli, ${pf.holdings.length} strumenti`),
+    statTile('Versato netto nel dossier', euro(pf.paid), 'sottoscrizioni meno rimborsi'),
+    statTile('Guadagno', signed(pf.gain), `${sPct(pf.gainPct)} sul versato${income ? `, più ${euro(income)} di cedole e plusvalenze incassate sul conto` : ''}`)));
+
+  box.append(chartCard('Valore del dossier e versato', 'Fine di ogni trimestre, dai rendiconti titoli. Lo scarto tra le due linee è il guadagno o la perdita non realizzata.',
+    [{ name: 'Valore', color: c1 }, { name: 'Versato netto', color: c3 }],
+    (el) => lineChart(el, { months: pf.series.map((x) => x.date.slice(0, 7)), label: 'Valore e versato del dossier', series: [
+      { name: 'Valore', color: c1, values: pf.series.map((x) => x.value) },
+      { name: 'Versato netto', color: c3, values: pf.series.map((x) => x.paid) }],
+      extraTip: (i) => [{ name: 'guadagno', value: signed(pf.series[i].value - pf.series[i].paid) }] })));
+
+  box.append(h('section', { class: 'card' },
+    h('h2', {}, `Cosa c'è nel dossier al ${fmtDate(pf.latest.periodEnd)}`),
+    h('div', { class: 'table-wrap' }, h('table', { class: 'table' },
+      h('thead', {}, h('tr', {}, h('th', {}, 'Strumento'), h('th', { class: 'num' }, 'Valore'), h('th', { class: 'num' }, 'Versato'), h('th', { class: 'num' }, 'Guadagno'))),
+      h('tbody', {}, ...pf.holdings.map((x) => h('tr', {},
+        h('td', { class: 'wrap' }, prettyName(x.name), h('div', { class: 'muted small' }, `${x.kind}${x.isin ? ` · ${x.isin}` : ''} · ${x.qty.toLocaleString('it-IT')} ${x.kind === 'fondo' ? 'quote' : 'pezzi'}`)),
+        h('td', { class: 'num' }, euro(x.value)), h('td', { class: 'num' }, euro(x.paid)),
+        h('td', { class: 'num' }, signed(x.gain), h('div', { class: 'muted small' }, x.paid > 0 ? sPct(x.gain / x.paid) : ''))))),
+      h('tfoot', {}, h('tr', {}, h('td', {}, 'Totale'), h('td', { class: 'num' }, euro(pf.value)), h('td', { class: 'num' }, euro(pf.paid)), h('td', { class: 'num' }, signed(pf.gain)))))),
+    ...pf.closed.map((c) => h('p', { class: 'muted small' }, `${prettyName(c.name)}: non più in portafoglio (spostato con uno switch o rimborsato), ${c.paid < 0 ? `guadagno realizzato ${euro(-c.paid, 2)}` : `perdita realizzata ${euro(c.paid, 2)}`}, già compreso nel totale.`))));
+
+  const linkText = (mv) => {
+    if (mv.link?.type === 'bank') return `conto ${fmtDate(mv.link.tx.date)}`;
+    if (mv.link?.type === 'switch') return `switch ${mv.dir === 'out' ? 'verso' : 'da'} ${prettyName(mv.link.with.name)}`;
+    if (mv.link?.type === 'missing') return 'non trovato nel conto';
+    return 'fuori dagli estratti importati';
+  };
+  box.append(h('section', { class: 'card' },
+    h('h2', {}, 'Collegamento con l\'estratto conto'),
+    h('p', {}, `${pf.linked} versamenti su ${subsFromBank} ritrovati nel conto, stesso importo ed entro una settimana.`
+      + (pf.switches ? ` ${pf.switches === 1 ? 'Uno switch tra fondi' : `${pf.switches} switch tra fondi`}: passano da un fondo all'altro senza toccare il conto.` : '')),
+    pf.missing.length ? h('p', { class: 'warn small' }, `${pf.missing.length} movimenti del dossier non hanno un movimento corrispondente nel conto: ${pf.missing.map((m) => `${fmtDate(m.date)} ${prettyName(m.name)} ${euro(m.amount, 2)}`).join('; ')}. Controlla che la categoria sia giusta o che non manchi un estratto conto.`) : null,
+    pf.uncovered ? h('p', { class: 'muted small' }, `${pf.uncovered} movimenti cadono in periodi senza estratto conto importato.`) : null,
+    ...pf.gaps.map((g) => h('p', { class: 'warn small' }, `Manca il rendiconto titoli dal ${fmtDate(g.from)} al ${fmtDate(g.to)}: scaricalo dall'Archivio di Intesa e importalo.`)),
+    lastBank > pf.latest.periodEnd ? h('p', { class: 'muted small' }, pf.after.length
+      ? `Dopo il ${fmtDate(pf.latest.periodEnd)} il conto mostra ${pf.after.length} versamenti per ${euro(-pf.after.reduce((a, t) => a + t.amount, 0))}: entreranno nel prossimo rendiconto.`
+      : `Il conto arriva al ${fmtDate(lastBank)}, il dossier al ${fmtDate(pf.latest.periodEnd)}: il valore aggiornato arriva col prossimo rendiconto.`) : null,
+    pf.outside.length ? h('div', {},
+      h('h3', {}, 'Investimenti fuori dal dossier'),
+      h('p', { class: 'muted small' }, `Dal ${fmtDate(pf.reports[0].periodStart)} sono usciti dal conto ${euro(-pf.outside.reduce((a, t) => a + t.amount, 0))} per investire altrove (bonifici verso altri conti o broker): qui se ne vede solo l'uscita, non il valore.`),
+      h('div', { class: 'tx-list' }, ...pf.outside.map((t) => txButton(t)))) : null,
+    pf.stampDuty ? h('p', { class: 'muted small' }, `Imposta di bollo sul dossier pagata dal conto: ${euro(pf.stampDuty, 2)}.`) : null,
+    h('details', {},
+      h('summary', {}, `Tutti i movimenti del dossier (${pf.moves.length})`),
+      h('div', { class: 'table-wrap' }, h('table', { class: 'table compact' },
+        h('thead', {}, h('tr', {}, h('th', {}, 'Data'), h('th', {}, 'Strumento'), h('th', { class: 'num' }, 'Importo'), h('th', {}, 'Nel conto'))),
+        h('tbody', {}, ...pf.moves.slice().reverse().map((m) => h('tr', {},
+          h('td', {}, fmtDate(m.date)), h('td', { class: 'wrap' }, `${prettyName(m.name)} · ${m.op.toLowerCase()}`),
+          h('td', { class: 'num' }, `${m.dir === 'out' ? '−' : ''}${euro(m.amount, 2)}`),
+          h('td', { class: m.link?.type === 'missing' ? 'warn' : '' }, linkText(m))))))))));
+  return box;
 }
 
 function txButton(t) {
@@ -548,9 +628,9 @@ function renderImport(main) {
 
   main.append(
     h('section', { class: 'card' },
-      h('h2', {}, 'Estratti conto PDF'),
-      h('p', { class: 'muted' }, 'Scegli uno o più estratti conto Intesa, anche tutta la cartella su Google Drive: quelli già importati vengono saltati. Ogni estratto viene controllato con il saldo iniziale e finale.'),
-      h('button', { class: 'btn primary', onclick: () => filePdf.click() }, 'Importa estratti conto PDF'), filePdf,
+      h('h2', {}, 'PDF di Intesa'),
+      h('p', { class: 'muted' }, 'Scegli uno o più estratti conto e rendiconti titoli, anche tutti insieme: la PWA riconosce il tipo di documento e salta quelli già importati. Ogni estratto viene controllato con il saldo iniziale e finale, ogni rendiconto con il suo controvalore totale. Le conferme dei PAC e gli altri documenti degli investimenti vengono riconosciuti e saltati: i loro dati sono già nei rendiconti.'),
+      h('button', { class: 'btn primary', onclick: () => filePdf.click() }, 'Importa PDF'), filePdf,
       h('div', { id: 'import-report' })),
     driveCard(),
     h('section', { class: 'card' },
@@ -569,6 +649,8 @@ function renderImport(main) {
       h('h2', {}, 'Dati presenti'),
       b ? h('p', {}, `${state.txs.length} movimenti dal ${fmtDate(b.min)} al ${fmtDate(b.max)}.`) : h('p', { class: 'muted' }, 'Nessun movimento.'),
       st.list.length ? h('p', {}, `${st.list.length} estratti conto, dal ${fmtDate(st.list[0].startDate)} al ${fmtDate(st.list.at(-1).endDate)}.`) : null,
+      (() => { const pl = Object.values(state.meta.portfolio || {}).sort((a, b) => (a.periodEnd < b.periodEnd ? -1 : 1));
+        return pl.length ? h('p', {}, `${pl.length} rendiconti titoli, dal ${fmtDate(pl[0].periodStart)} al ${fmtDate(pl.at(-1).periodEnd)}.`) : null; })(),
       ...st.gaps.map((g) => h('p', { class: 'warn small' }, `Manca l'estratto conto tra il ${fmtDate(g.from)} e il ${fmtDate(g.to)}: il saldo passa da ${euro(g.fromBalance, 2)} a ${euro(g.toBalance, 2)}. Scaricalo dall'Archivio e importalo.`)),
       state.meta.imports.length ? h('table', { class: 'table compact' },
         h('thead', {}, h('tr', {}, h('th', {}, 'Import'), h('th', {}, 'File'), h('th', { class: 'num' }, 'Nuovi'), h('th', { class: 'num' }, 'Doppioni'))),
@@ -580,7 +662,7 @@ function renderImport(main) {
 function driveCard() {
   const cfg = state.meta.drive;
   const clientId = h('input', { class: 'input', value: cfg.clientId, placeholder: 'ID client OAuth, …apps.googleusercontent.com' });
-  const folder = h('input', { class: 'input', value: cfg.folder, placeholder: 'Link della cartella Drive con gli estratti conto' });
+  const folder = h('input', { class: 'input', value: cfg.folder, placeholder: 'Link della cartella Drive (con estratti conto e investimenti, anche in sottocartelle)' });
   const status = h('p', { class: 'muted small' }, cfg.lastSync ? `Ultima sincronizzazione: ${fmtDate(cfg.lastSync.slice(0, 10))}, ${Object.keys(cfg.files || {}).length} file letti.` : 'Mai sincronizzato.');
   const save = async () => {
     cfg.clientId = clientId.value.trim(); cfg.folder = folder.value.trim();
@@ -588,7 +670,7 @@ function driveCard() {
   };
   return h('section', { class: 'card' },
     h('h2', {}, 'Cartella Google Drive'),
-    h('p', { class: 'muted' }, 'Una volta configurata, un tocco su Sincronizza legge la cartella e importa solo i PDF nuovi o cambiati. Configurazione nel README, sezione “Google Drive”.'),
+    h('p', { class: 'muted' }, 'Una volta configurata, un tocco su Sincronizza legge la cartella e le sue sottocartelle (tranne quelle che iniziano con _) e importa solo i PDF nuovi o cambiati. Configurazione nel README, sezione “Google Drive”.'),
     h('div', { class: 'form' }, h('label', {}, 'ID client OAuth', clientId), h('label', {}, 'Cartella', folder)),
     h('div', { class: 'btn-row' },
       h('button', { class: 'btn primary', onclick: async () => { await save(); await syncDrive(); } }, 'Sincronizza'),
@@ -705,10 +787,25 @@ async function importPdfs(files) {
   const lib = await loadPdfjs();
   state.meta.statements = state.meta.statements || {};
   const rows = [];
-  let added = 0, dupTot = 0, crossTot = 0, uncat = 0;
+  let added = 0, dupTot = 0, crossTot = 0, uncat = 0, portfolioCount = 0;
+  const skipped = {}; // documenti degli investimenti riconosciuti ma non necessari, per tipo
   for (const f of files.sort((a, b) => a.name.localeCompare(b.name))) {
     try {
-      const r = await parseIntesaPdf(f.data || new Uint8Array(await f.arrayBuffer()), lib);
+      const doc = await openPdf(f.data || new Uint8Array(await f.arrayBuffer()), lib);
+      const type = await detectPdfType(doc);
+      if (type === 'rendiconto-titoli') {
+        const p = await parseRendicontoTitoli(doc);
+        const label = `Rendiconto titoli ${p.number || ''} al ${fmtDate(p.periodEnd)}`;
+        if (!p.balanced) { rows.push({ file: f.name, label, key: p.periodEnd, text: `non importato: gli strumenti sommano ${euro(p.sumHoldings, 2)} invece di ${euro(p.total, 2)}. Mandalo a Claude per controllare il formato.`, bad: true }); continue; }
+        const was = state.meta.portfolio[p.periodEnd];
+        state.meta.portfolio[p.periodEnd] = { ...p, file: f.name };
+        portfolioCount++;
+        rows.push({ file: f.name, label, key: p.periodEnd, text: `${was ? 'aggiornato' : 'nuovo'}: valore ${euro(p.total, 2)}, ${p.movements.length} movimenti` });
+        continue;
+      }
+      if (INVEST_DOC_LABELS[type]) { skipped[INVEST_DOC_LABELS[type]] = (skipped[INVEST_DOC_LABELS[type]] || 0) + 1; continue; }
+      if (type !== 'estratto-conto') { rows.push({ file: f.name, label: '', key: '9998', text: 'non è un estratto conto né un rendiconto titoli Intesa: saltato', bad: true }); continue; }
+      const r = await parseIntesaPdf(doc, lib);
       const label = `${fmtDate(r.startDate)} – ${fmtDate(r.endDate)}`;
       if (!r.balanced) {
         rows.push({ file: f.name, label, key: r.endDate, text: `non importato: la somma dei movimenti (${euro(r.sum, 2)}) non torna con i saldi. Mandalo a Claude per controllare il formato.`, bad: true });
@@ -724,14 +821,17 @@ async function importPdfs(files) {
     }
   }
   rows.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+  const nSkipped = Object.values(skipped).reduce((a, n) => a + n, 0);
+  if (nSkipped) rows.push({ label: '', text: `${nSkipped} altri documenti degli investimenti riconosciuti e saltati (${Object.entries(skipped).map(([k, n]) => `${n} ${k}`).join(', ')}): quello che serve è già nei rendiconti titoli` });
   await db.setMeta('statements', state.meta.statements);
   await db.setMeta('imports', state.meta.imports);
+  if (portfolioCount) await db.setMeta('portfolio', state.meta.portfolio);
   render();
   const gaps = statementsSummary().gaps;
-  if (!$('#import-report')) { toast(`${added} movimenti nuovi da ${files.length} PDF.`); return; }
+  if (!$('#import-report')) { toast(`${added} movimenti nuovi da ${files.length} PDF${portfolioCount ? `, ${portfolioCount} rendiconti titoli` : ''}.`); return; }
   $('#import-report').replaceChildren(h('div', { class: `report ${rows.some((r) => r.bad) ? 'error' : ''}` },
-    h('strong', {}, `${added} movimenti nuovi da ${files.length} file`),
-    h('ul', {}, ...rows.map((r) => h('li', { class: r.bad ? 'warn' : '' }, `${r.label || r.file}: ${r.text}`))),
+    h('strong', {}, `${added} movimenti nuovi da ${files.length} file${portfolioCount ? `, ${portfolioCount} rendiconti titoli` : ''}`),
+    h('ul', {}, ...rows.map((r) => h('li', { class: r.bad ? 'warn' : '' }, r.label || r.file ? `${r.label || r.file}: ${r.text}` : r.text))),
     gaps.length ? h('p', { class: 'warn small' }, (gaps.length === 1 ? 'Manca un estratto conto' : `Mancano ${gaps.length} estratti conto`) + ': vedi "Dati presenti".') : null,
     uncat ? h('button', { class: 'btn primary', onclick: () => { state.filter = { q: '', category: '', only: 'uncat' }; go('list'); } }, `Categorizza ${uncat} movimenti`) : null));
 }
@@ -784,6 +884,8 @@ async function importJson(file) {
     state.phases = [...state.phases.filter((p) => !phIds.has(p.id)), ...newPhases];
     if (data.meta?.customCategories) { addCustomCategories(data.meta.customCategories); await db.setMeta('customCategories', customCategories()); }
     if (data.meta?.historyCutoff) { state.meta.historyCutoff = data.meta.historyCutoff; await db.setMeta('historyCutoff', data.meta.historyCutoff); }
+    if (data.meta?.portfolio) { state.meta.portfolio = { ...data.meta.portfolio, ...state.meta.portfolio }; await db.setMeta('portfolio', state.meta.portfolio); }
+    if (data.meta?.statements) { state.meta.statements = { ...data.meta.statements, ...state.meta.statements }; await db.setMeta('statements', state.meta.statements); }
     await recategorizeAll();
     state.meta.imports.push({ at: new Date().toISOString(), file: file.name, added: fresh.length, duplicates: data.transactions.length - fresh.length });
     await db.setMeta('imports', state.meta.imports);
@@ -798,7 +900,7 @@ async function exportBackup() {
   const data = {
     app: APP_ID, version: 1, exportedAt: new Date().toISOString(),
     transactions: state.txs, rules: state.rules, phases: state.phases,
-    meta: { historyCutoff: state.meta.historyCutoff, customCategories: customCategories() },
+    meta: { historyCutoff: state.meta.historyCutoff, customCategories: customCategories(), portfolio: state.meta.portfolio, statements: state.meta.statements },
   };
   const name = `finanze-backup-${new Date().toISOString().slice(0, 10)}.json`;
   const file = new File([JSON.stringify(data)], name, { type: 'application/json' });
