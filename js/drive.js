@@ -2,8 +2,13 @@
 // Serve un "ID client OAuth" di un tuo progetto Google Cloud (vedi README): il token resta nel browser
 // e dura circa un'ora; i file vengono letti solo in lettura (scope drive.readonly).
 const GIS_SRC = 'https://accounts.google.com/gsi/client';
+// Lettura: solo lettura. Scrittura (salvare i PDF nelle cartelle giuste): accesso completo a Drive, chiesto
+// solo quando tocchi "Salva su Drive". Con drive.file non si può scrivere nelle cartelle create da te.
 const SCOPE = 'https://www.googleapis.com/auth/drive.readonly';
+const SCOPE_WRITE = 'https://www.googleapis.com/auth/drive';
 const API = 'https://www.googleapis.com/drive/v3';
+const UPLOAD = 'https://www.googleapis.com/upload/drive/v3';
+const FOLDER = 'application/vnd.google-apps.folder';
 
 let gisPromise;
 function loadGis() {
@@ -28,20 +33,22 @@ export function folderIdFrom(input) {
   return /^[A-Za-z0-9_-]{10,}$/.test(s) ? s : null;
 }
 
-let token = null; // { access_token, expiresAt }
-export const hasValidToken = () => !!token && Date.now() < token.expiresAt - 60000;
+let token = null; // { access_token, expiresAt, write }
+export const hasValidToken = (write = false) => !!token && Date.now() < token.expiresAt - 60000 && (!write || token.write);
 
 // Va chiamata da un tocco dell'utente: può aprire la finestra di Google.
-export async function authorize(clientId, { silent = false } = {}) {
-  if (hasValidToken()) return token.access_token;
+export async function authorize(clientId, { silent = false, write = false } = {}) {
+  if (hasValidToken(write)) return token.access_token;
   await loadGis();
   return new Promise((resolve, reject) => {
     const client = window.google.accounts.oauth2.initTokenClient({
       client_id: clientId,
-      scope: SCOPE,
+      scope: write ? SCOPE_WRITE : SCOPE,
       callback: (resp) => {
         if (resp.error) { reject(new Error(resp.error_description || resp.error)); return; }
-        token = { access_token: resp.access_token, expiresAt: Date.now() + (Number(resp.expires_in) || 3600) * 1000 };
+        const granted = String(resp.scope || '').split(' ');
+        if (write && !granted.includes(SCOPE_WRITE)) { reject(new Error('Serve il permesso di scrittura su Drive: riprova e spunta l\'accesso a Drive.')); return; }
+        token = { access_token: resp.access_token, expiresAt: Date.now() + (Number(resp.expires_in) || 3600) * 1000, write: granted.includes(SCOPE_WRITE) };
         resolve(token.access_token);
       },
       error_callback: (err) => reject(new Error(err?.message || err?.type || 'Accesso Google annullato')),
@@ -50,8 +57,8 @@ export async function authorize(clientId, { silent = false } = {}) {
   });
 }
 
-async function api(path, accessToken, asBuffer = false) {
-  const res = await fetch(`${API}${path}`, { headers: { Authorization: `Bearer ${accessToken}` } });
+async function api(path, accessToken, asBuffer = false, init = {}) {
+  const res = await fetch(`${path.startsWith('http') ? '' : API}${path}`, { ...init, headers: { Authorization: `Bearer ${accessToken}`, ...(init.headers || {}) } });
   if (res.status === 401) { token = null; throw new Error('Accesso Google scaduto: tocca di nuovo Sincronizza.'); }
   if (!res.ok) {
     let msg = `${res.status}`;
@@ -78,3 +85,38 @@ export async function listPdfs(folderId, accessToken, depth = 0) {
 }
 
 export const downloadFile = (id, accessToken) => api(`/files/${encodeURIComponent(id)}?alt=media&supportsAllDrives=true`, accessToken, true);
+
+const q = (s) => `'${String(s).replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`;
+
+async function children(parentId, accessToken, extra) {
+  const query = encodeURIComponent(`${q(parentId)} in parents and trashed = false and ${extra}`);
+  const r = await api(`/files?q=${query}&fields=files(id,name,size,mimeType,md5Checksum)&pageSize=1000&supportsAllDrives=true&includeItemsFromAllDrives=true`, accessToken);
+  return r.files || [];
+}
+
+// Restituisce l'ID della sottocartella (la crea se manca), percorrendo path: ['investimenti', 'rendiconti titoli'].
+export async function ensureFolder(rootId, path, accessToken, cache = new Map()) {
+  let id = rootId;
+  for (let i = 0; i < path.length; i++) {
+    const key = path.slice(0, i + 1).join('/');
+    if (cache.has(key)) { id = cache.get(key); continue; }
+    const found = (await children(id, accessToken, `mimeType = '${FOLDER}' and name = ${q(path[i])}`))[0];
+    const next = found ? found.id : (await api('/files?fields=id&supportsAllDrives=true', accessToken, false, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: path[i], mimeType: FOLDER, parents: [id] }),
+    })).id;
+    cache.set(key, next);
+    id = next;
+  }
+  return id;
+}
+
+// File PDF già presenti in una cartella (nome e dimensione), per non caricare doppioni.
+export const listFolderFiles = (folderId, accessToken) => children(folderId, accessToken, "mimeType = 'application/pdf'");
+
+export async function uploadPdf(folderId, name, bytes, accessToken) {
+  const form = new FormData();
+  form.append('metadata', new Blob([JSON.stringify({ name, parents: [folderId], mimeType: 'application/pdf' })], { type: 'application/json' }));
+  form.append('file', new Blob([bytes], { type: 'application/pdf' }));
+  return api(`${UPLOAD}/files?uploadType=multipart&supportsAllDrives=true&fields=id,name,size,md5Checksum,modifiedTime`, accessToken, false, { method: 'POST', body: form });
+}

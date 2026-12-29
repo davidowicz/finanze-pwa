@@ -2,6 +2,8 @@ import * as db from './db.js';
 import { parseIntesaWorkbook, suggestKeyword, normText } from './intesa.js';
 import { parseIntesaPdf, openPdf, detectPdfType, INVEST_DOC_LABELS } from './intesa-pdf.js';
 import { parseRendicontoTitoli, portfolioStats } from './portfolio.js';
+import { driveTarget, finalName } from './docnames.js';
+import { md5 } from './md5.js';
 import { CATEGORIES, UNCATEGORIZED, DEFAULT_RULES, INVEST_CATEGORIES, KIND_LABELS, categorize, categoryKind, matchesRule, addCustomCategories, removeCustomCategory, customCategories } from './categories.js';
 import * as drive from './drive.js';
 import { summarize, monthlySeries, phaseStats, dataBounds, GROUPS, monthKey, monthRange, investStats, investCandidates, salaryStats, completeUntil } from './stats.js';
@@ -670,7 +672,7 @@ function driveCard() {
   };
   return h('section', { class: 'card' },
     h('h2', {}, 'Cartella Google Drive'),
-    h('p', { class: 'muted' }, 'Una volta configurata, un tocco su Sincronizza legge la cartella e le sue sottocartelle (tranne quelle che iniziano con _) e importa solo i PDF nuovi o cambiati. Configurazione nel README, sezione “Google Drive”.'),
+    h('p', { class: 'muted' }, 'Indica la cartella principale (es. “finanze”). Sincronizza legge la cartella e le sue sottocartelle (tranne quelle che iniziano con _) e importa solo i PDF nuovi o cambiati. Quando importi PDF dal telefono, la PWA può anche archiviarli qui, già divisi per tipo: la prima volta Google chiede il permesso di scrittura. Configurazione nel README, sezione “Google Drive”.'),
     h('div', { class: 'form' }, h('label', {}, 'ID client OAuth', clientId), h('label', {}, 'Cartella', folder)),
     h('div', { class: 'btn-row' },
       h('button', { class: 'btn primary', onclick: async () => { await save(); await syncDrive(); } }, 'Sincronizza'),
@@ -695,12 +697,71 @@ async function syncDrive() {
     report?.replaceChildren(h('div', { class: 'report' }, `Scarico ${todo.length} PDF da Drive…`));
     const items = [];
     for (const f of todo) items.push({ name: f.name, data: await drive.downloadFile(f.id, tokenValue), _id: f.id, _v: f.md5Checksum || f.modifiedTime });
-    await importPdfs(items);
+    await importPdfs(items, { fromDrive: true });
     for (const it of items) cfg.files[it._id] = it._v;
     cfg.lastSync = new Date().toISOString();
     await db.setMeta('drive', cfg);
   } catch (err) {
     toast(`Drive: ${err.message || err}`);
+  }
+}
+
+// ISIN → nome dello strumento, dai rendiconti titoli importati (per dare un nome alle conferme dei PAC).
+function isinNames() {
+  const out = {};
+  for (const r of Object.values(state.meta.portfolio || {})) for (const x of r.holdings || []) if (x.isin) out[x.isin] = x.name;
+  return out;
+}
+
+// Riquadro sotto il resoconto dell'import: dove finirebbe ogni PDF su Drive e il pulsante per salvarli.
+function uploadBox(uploads) {
+  const cfg = state.meta.drive;
+  const ready = cfg.clientId && drive.folderIdFrom(cfg.folder);
+  return h('div', { class: 'subform', id: 'upload-box' },
+    h('p', {}, ready
+      ? `Vuoi archiviare ${uploads.length === 1 ? 'questo PDF' : `questi ${uploads.length} PDF`} nella cartella Drive, già divisi per tipo e rinominati? Quelli già presenti vengono saltati.`
+      : `Configura la cartella Google Drive (qui sotto) per archiviare in automatico i PDF nelle cartelle giuste.`),
+    h('details', {}, h('summary', {}, 'Dove finiscono'),
+      h('ul', { class: 'small' }, ...uploads.map((u) => h('li', {}, `${u.folder.join(' / ')} / ${finalName(u)}`)))),
+    ready ? h('button', { class: 'btn primary', onclick: (e) => { e.target.disabled = true; uploadPending(); } }, `Salva su Drive (${uploads.length})`) : null,
+    h('div', { id: 'upload-report' }));
+}
+
+async function uploadPending() {
+  const cfg = state.meta.drive;
+  const list = state.pendingUploads || [];
+  const out = $('#upload-report');
+  const rootId = drive.folderIdFrom(cfg.folder);
+  if (!list.length || !rootId) return;
+  try {
+    const tokenValue = await drive.authorize(cfg.clientId, { write: true });
+    const cache = new Map(), filesIn = new Map();
+    let done = 0, same = 0;
+    const lines = [];
+    for (const u of list) {
+      out?.replaceChildren(h('p', { class: 'muted small' }, `Salvo ${done + same + 1} di ${list.length}…`));
+      const folderId = await drive.ensureFolder(rootId, u.folder, tokenValue, cache);
+      if (!filesIn.has(folderId)) filesIn.set(folderId, await drive.listFolderFiles(folderId, tokenValue));
+      const present = filesIn.get(folderId);
+      // Stesso contenuto (md5) nella stessa cartella = documento già archiviato, anche con un altro nome.
+      if (present.some((x) => x.md5Checksum === u.md5)) { same++; continue; }
+      let name = finalName(u);
+      for (let i = 2; present.some((x) => x.name === name); i++) name = finalName({ name: `${u.name.replace(/\.pdf$/i, '')} (${i})` });
+      const res = await drive.uploadPdf(folderId, name, u.bytes, tokenValue);
+      present.push(res);
+      cfg.files = cfg.files || {};
+      cfg.files[res.id] = res.md5Checksum || res.modifiedTime; // la prossima sincronizzazione non lo reimporta
+      lines.push(`${u.folder.join(' / ')} / ${name}`);
+      done++;
+    }
+    await db.setMeta('drive', cfg);
+    state.pendingUploads = [];
+    out?.replaceChildren(h('div', { class: 'report' },
+      h('strong', {}, `${done} PDF salvati su Drive${same ? `, ${same} c'erano già` : ''}.`),
+      lines.length ? h('ul', { class: 'small' }, ...lines.map((l) => h('li', {}, l))) : null));
+  } catch (err) {
+    out?.replaceChildren(h('p', { class: 'warn small' }, `Drive: ${err.message || err}`));
+    const btn = $('#upload-box button'); if (btn) btn.disabled = false;
   }
 }
 
@@ -782,16 +843,22 @@ function loadPdfjs() {
   return pdfjsPromise;
 }
 
-async function importPdfs(files) {
+async function importPdfs(files, { fromDrive = false } = {}) {
   $('#import-report')?.replaceChildren(h('div', { class: 'report' }, `Leggo ${files.length} file…`));
   const lib = await loadPdfjs();
   state.meta.statements = state.meta.statements || {};
   const rows = [];
   let added = 0, dupTot = 0, crossTot = 0, uncat = 0, portfolioCount = 0;
   const skipped = {}; // documenti degli investimenti riconosciuti ma non necessari, per tipo
+  // PDF scelti dal telefono o dal PC, da salvare su Drive nella cartella giusta. Il nome si decide alla fine,
+  // quando i rendiconti titoli dello stesso import hanno già dato un nome ai fondi.
+  const toArchive = [];
+  const queue = async (f, bytes, doc, type, parsed) => { if (!fromDrive && bytes) toArchive.push({ f, bytes, doc, type, parsed }); };
   for (const f of files.sort((a, b) => a.name.localeCompare(b.name))) {
     try {
-      const doc = await openPdf(f.data || new Uint8Array(await f.arrayBuffer()), lib);
+      const raw = f.data || new Uint8Array(await f.arrayBuffer());
+      const bytes = fromDrive ? null : raw.slice(); // pdf.js si prende il buffer: ne teniamo una copia per Drive
+      const doc = await openPdf(raw, lib);
       const type = await detectPdfType(doc);
       if (type === 'rendiconto-titoli') {
         const p = await parseRendicontoTitoli(doc);
@@ -800,10 +867,11 @@ async function importPdfs(files) {
         const was = state.meta.portfolio[p.periodEnd];
         state.meta.portfolio[p.periodEnd] = { ...p, file: f.name };
         portfolioCount++;
+        await queue(f, bytes, doc, type, p);
         rows.push({ file: f.name, label, key: p.periodEnd, text: `${was ? 'aggiornato' : 'nuovo'}: valore ${euro(p.total, 2)}, ${p.movements.length} movimenti` });
         continue;
       }
-      if (INVEST_DOC_LABELS[type]) { skipped[INVEST_DOC_LABELS[type]] = (skipped[INVEST_DOC_LABELS[type]] || 0) + 1; continue; }
+      if (INVEST_DOC_LABELS[type]) { skipped[INVEST_DOC_LABELS[type]] = (skipped[INVEST_DOC_LABELS[type]] || 0) + 1; await queue(f, bytes, doc, type, null); continue; }
       if (type !== 'estratto-conto') { rows.push({ file: f.name, label: '', key: '9998', text: 'non è un estratto conto né un rendiconto titoli Intesa: saltato', bad: true }); continue; }
       const r = await parseIntesaPdf(doc, lib);
       const label = `${fmtDate(r.startDate)} – ${fmtDate(r.endDate)}`;
@@ -811,6 +879,7 @@ async function importPdfs(files) {
         rows.push({ file: f.name, label, key: r.endDate, text: `non importato: la somma dei movimenti (${euro(r.sum, 2)}) non torna con i saldi. Mandalo a Claude per controllare il formato.`, bad: true });
         continue;
       }
+      await queue(f, bytes, doc, type, r);
       const { fresh, dup, crossDup } = await mergeTransactions(r.transactions);
       state.meta.statements[`${r.statementNo}|${r.endDate}`] = { statementNo: r.statementNo, startDate: r.startDate, endDate: r.endDate, start: r.start, end: r.end, n: r.transactions.length, file: f.name };
       added += fresh.length; dupTot += dup; crossTot += crossDup; uncat += fresh.filter((t) => !t.category).length;
@@ -822,7 +891,13 @@ async function importPdfs(files) {
   }
   rows.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
   const nSkipped = Object.values(skipped).reduce((a, n) => a + n, 0);
-  if (nSkipped) rows.push({ label: '', text: `${nSkipped} altri documenti degli investimenti riconosciuti e saltati (${Object.entries(skipped).map(([k, n]) => `${n} ${k}`).join(', ')}): quello che serve è già nei rendiconti titoli` });
+  if (nSkipped) rows.push({ label: '', text: `${nSkipped} altri documenti degli investimenti riconosciuti (${Object.entries(skipped).map(([k, n]) => `${n} ${k}`).join(', ')}): i numeri sono già nei rendiconti titoli, li puoi comunque archiviare su Drive` });
+  const names = isinNames();
+  const uploads = [];
+  for (const a of toArchive) {
+    try { uploads.push({ ...(await driveTarget(a.doc, a.type, a.parsed, names, a.f.name)), bytes: a.bytes, md5: md5(a.bytes), source: a.f.name }); } catch { /* senza nome non si archivia */ }
+  }
+  state.pendingUploads = uploads;
   await db.setMeta('statements', state.meta.statements);
   await db.setMeta('imports', state.meta.imports);
   if (portfolioCount) await db.setMeta('portfolio', state.meta.portfolio);
@@ -833,7 +908,8 @@ async function importPdfs(files) {
     h('strong', {}, `${added} movimenti nuovi da ${files.length} file${portfolioCount ? `, ${portfolioCount} rendiconti titoli` : ''}`),
     h('ul', {}, ...rows.map((r) => h('li', { class: r.bad ? 'warn' : '' }, r.label || r.file ? `${r.label || r.file}: ${r.text}` : r.text))),
     gaps.length ? h('p', { class: 'warn small' }, (gaps.length === 1 ? 'Manca un estratto conto' : `Mancano ${gaps.length} estratti conto`) + ': vedi "Dati presenti".') : null,
-    uncat ? h('button', { class: 'btn primary', onclick: () => { state.filter = { q: '', category: '', only: 'uncat' }; go('list'); } }, `Categorizza ${uncat} movimenti`) : null));
+    uncat ? h('button', { class: 'btn primary', onclick: () => { state.filter = { q: '', category: '', only: 'uncat' }; go('list'); } }, `Categorizza ${uncat} movimenti`) : null,
+    uploads.length ? uploadBox(uploads) : null));
 }
 
 async function importExcel(file) {
