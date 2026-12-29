@@ -27,6 +27,7 @@ export const CATEGORIES = [
   { name: 'Stipendio', kind: 'entrata', group: 'Entrate' },
   { name: 'Rimborsi e bonus', kind: 'entrata', group: 'Entrate' },
   { name: 'Cedole e dividendi', kind: 'entrata', group: 'Entrate' },
+  { name: 'Aiuti dalla famiglia', kind: 'entrata', group: 'Entrate' },
   { name: 'Altre entrate', kind: 'entrata', group: 'Entrate' },
   { name: 'PAC e fondi', kind: 'investimento', group: 'Investimenti' },
   { name: 'Bonifici per investire', kind: 'investimento', group: 'Investimenti' },

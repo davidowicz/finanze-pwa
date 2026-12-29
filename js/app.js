@@ -1,5 +1,6 @@
 import * as db from './db.js';
 import { parseIntesaWorkbook, suggestKeyword, normText } from './intesa.js';
+import { parseIntesaPdf } from './intesa-pdf.js';
 import { CATEGORIES, UNCATEGORIZED, DEFAULT_RULES, INVEST_CATEGORIES, categorize, categoryKind, matchesRule } from './categories.js';
 import { summarize, monthlySeries, phaseStats, dataBounds, GROUPS, monthKey, investStats, investCandidates } from './stats.js';
 import { lineChart, hBarChart, euro, monthLabel } from './charts.js';
@@ -50,6 +51,7 @@ async function load() {
     imports: await db.getMeta('imports', []),
     lastBackup: await db.getMeta('lastBackup', null),
     historyCutoff: await db.getMeta('historyCutoff', null),
+    statements: await db.getMeta('statements', {}),
   };
 }
 
@@ -62,6 +64,7 @@ async function recategorizeAll() {
     }
   }
   if (changed.length) await db.putMany('tx', changed);
+  await linkRefunds();
   return changed.length;
 }
 
@@ -76,12 +79,12 @@ function periodRange() {
     return { from: `${monthKey(d.toISOString().slice(0, 10))}-01`, to: b.max };
   }
   if (p.startsWith('y:')) { const y = p.slice(2); return { from: `${y}-01-01`, to: `${y}-12-31` }; }
-  if (p.startsWith('p:')) { const ph = state.phases.find((x) => x.id === p.slice(2)); if (ph) return { from: ph.start, to: ph.end }; }
+  if (p.startsWith('p:')) { const ph = state.phases.find((x) => x.id === p.slice(2)); if (ph) return { from: ph.start, to: ph.end || null }; }
   return {};
 }
 
 function phaseBands() {
-  return state.phases.slice().sort((a, b) => (a.start < b.start ? -1 : 1)).map((p) => ({ start: p.start, end: p.end, label: p.name }));
+  return state.phases.slice().sort((a, b) => (a.start < b.start ? -1 : 1)).map((p) => ({ start: p.start, end: p.end || '9999-12-31', label: p.name }));
 }
 
 // ---------- Viste ----------
@@ -156,7 +159,7 @@ function renderOverview(main) {
   const c3 = css.getPropertyValue('--series-3').trim();
   const bands = phaseBands();
   const ms = series.map((r) => r.month);
-  main.append(chartCard('Entrate e uscite per mese', 'Tredicesima e quattordicesima creano i picchi: le medie per fase li spalmano.',
+  main.append(chartCard('Entrate e uscite per mese', 'I picchi sono entrate o spese una tantum (tredicesima, regali, depositi): le medie per fase li spalmano.',
     [{ name: 'Entrate', color: c1 }, { name: 'Uscite', color: c2 }],
     (box) => lineChart(box, { months: ms, bands, label: 'Entrate e uscite per mese', series: [
       { name: 'Entrate', color: c1, values: series.map((r) => r.income) },
@@ -229,7 +232,7 @@ function renderPhases(main) {
   // Editor delle fasi
   const list = h('div', { class: 'phase-list' }, ...state.phases.slice().sort((a, b) => (a.start < b.start ? -1 : 1)).map((p) =>
     h('div', { class: 'phase-row' },
-      h('div', {}, h('strong', {}, p.name), h('div', { class: 'muted' }, `${fmtDate(p.start)} – ${fmtDate(p.end)}`)),
+      h('div', {}, h('strong', {}, p.name), h('div', { class: 'muted' }, `${fmtDate(p.start)} – ${p.end ? fmtDate(p.end) : 'in corso'}`)),
       h('div', { class: 'row-actions' },
         h('button', { class: 'btn small', onclick: () => phaseDialog(p) }, 'Modifica'),
         h('button', { class: 'btn small ghost', onclick: async () => { if (confirm(`Eliminare la fase “${p.name}”?`)) { await db.remove('phases', p.id); state.phases = state.phases.filter((x) => x.id !== p.id); render(); } } }, 'Elimina')))));
@@ -243,13 +246,13 @@ function renderPhases(main) {
 function phaseDialog(p) {
   const name = h('input', { class: 'input', value: p?.name || '', required: true, placeholder: 'es. Stage a Milano' });
   const start = h('input', { class: 'input', type: 'date', value: p?.start || '', required: true });
-  const end = h('input', { class: 'input', type: 'date', value: p?.end || '', required: true });
+  const end = h('input', { class: 'input', type: 'date', value: p?.end || '' });
   openDialog(p ? 'Modifica fase' : 'Nuova fase', h('div', { class: 'form' },
-    h('label', {}, 'Nome', name), h('label', {}, 'Inizio', start), h('label', {}, 'Fine', end)),
+    h('label', {}, 'Nome', name), h('label', {}, 'Inizio', start), h('label', {}, 'Fine (vuota se è la fase in corso)', end)),
   async () => {
-    if (!name.value.trim() || !start.value || !end.value) { toast('Compila nome, inizio e fine.'); return false; }
-    if (end.value < start.value) { toast('La fine è prima dell\'inizio.'); return false; }
-    const item = { id: p?.id || uid(), name: name.value.trim(), start: start.value, end: end.value };
+    if (!name.value.trim() || !start.value) { toast('Compila nome e data di inizio.'); return false; }
+    if (end.value && end.value < start.value) { toast('La fine è prima dell\'inizio.'); return false; }
+    const item = { id: p?.id || uid(), name: name.value.trim(), start: start.value, end: end.value || null };
     await db.putMany('phases', [item]);
     state.phases = [...state.phases.filter((x) => x.id !== item.id), item];
     render();
@@ -303,7 +306,7 @@ function renderInvest(main) {
     inv.plans.length ? h('div', { class: 'table-wrap' }, h('table', { class: 'table' },
       h('thead', {}, h('tr', {}, h('th', {}, 'Piano'), h('th', {}, 'Periodo'), h('th', { class: 'num' }, 'Rate'), h('th', { class: 'num' }, 'Rata tipica'), h('th', { class: 'num' }, 'Totale'))),
       h('tbody', {}, ...inv.plans.map((p) => h('tr', {},
-        h('td', { class: 'wrap' }, p.name.toLowerCase().replace(/(^|\s)\S/g, (c) => c.toUpperCase())), h('td', {}, `${fmtDate(p.first).slice(3)} – ${fmtDate(p.last).slice(3)}`),
+        h('td', { class: 'wrap' }, p.name.split(' ').map((w) => (/\d/.test(w) ? w : w.charAt(0) + w.slice(1).toLowerCase())).join(' ')), h('td', {}, `${fmtDate(p.first).slice(3)} – ${fmtDate(p.last).slice(3)}`),
         h('td', { class: 'num' }, String(p.count)), h('td', { class: 'num' }, euro(p.typical)), h('td', { class: 'num' }, euro(p.total))))),
       h('tfoot', {}, h('tr', {}, h('td', {}, 'Totale PAC'), h('td', {}), h('td', { class: 'num' }, String(inv.plans.reduce((a, p) => a + p.count, 0))), h('td', {}),
         h('td', { class: 'num' }, euro(inv.plans.reduce((a, p) => a + p.total, 0))))))) : null));
@@ -396,7 +399,7 @@ function txDialog(t, preset) {
   pattern.addEventListener('input', updatePreview);
   makeRule.addEventListener('change', updatePreview);
   updatePreview();
-  const src = { manual: 'scelta manuale', rule: 'tua regola', default: 'regola predefinita', bank: 'categoria della banca', history: 'storico', none: 'nessuna' }[t.categorySource] || '';
+  const src = { manual: 'scelta manuale', rule: 'tua regola', default: 'regola predefinita', bank: 'categoria della banca', history: 'storico', refund: 'pagamento stornato', none: 'nessuna' }[t.categorySource] || '';
   openDialog('Movimento', h('div', { class: 'form' },
     h('div', { class: 'tx-detail' },
       h('div', { class: `tx-amount big ${t.amount > 0 ? 'pos' : ''}` }, euro(t.amount, 2)),
@@ -433,34 +436,157 @@ function txDialog(t, preset) {
 
 function renderImport(main) {
   const b = dataBounds(state.txs);
+  const filePdf = h('input', { type: 'file', accept: '.pdf,application/pdf', multiple: true, hidden: true });
+  filePdf.addEventListener('change', async () => { const fs = [...filePdf.files]; filePdf.value = ''; if (fs.length) await importPdfs(fs); });
   const fileExcel = h('input', { type: 'file', accept: '.xlsx,.xls,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel', hidden: true });
   fileExcel.addEventListener('change', async () => { const f = fileExcel.files[0]; fileExcel.value = ''; if (f) await importExcel(f); });
   const fileJson = h('input', { type: 'file', accept: '.json,application/json', hidden: true });
   fileJson.addEventListener('change', async () => { const f = fileJson.files[0]; fileJson.value = ''; if (f) await importJson(f); });
   const daysSinceBackup = state.meta.lastBackup ? Math.floor((Date.now() - Date.parse(state.meta.lastBackup)) / 86400000) : null;
+  const st = statementsSummary();
 
   main.append(
     h('section', { class: 'card' },
-      h('h2', {}, 'Excel del mese'),
-      h('p', { class: 'muted' }, 'Dall\'app Intesa: Conti → Vai alla sezione → il tuo conto → Visualizza tutti → imbuto (dal 1° del mese scorso a oggi) → Scarica PDF / Excel → Excel. I duplicati vengono scartati da soli.'),
-      h('button', { class: 'btn primary', onclick: () => fileExcel.click() }, 'Importa Excel Intesa'), fileExcel,
+      h('h2', {}, 'Estratti conto PDF'),
+      h('p', { class: 'muted' }, 'Scegli uno o più estratti conto Intesa, anche tutta la cartella su Google Drive: quelli già importati vengono saltati. Ogni estratto viene controllato con il saldo iniziale e finale.'),
+      h('button', { class: 'btn primary', onclick: () => filePdf.click() }, 'Importa estratti conto PDF'), filePdf,
       h('div', { id: 'import-report' })),
     h('section', { class: 'card' },
-      h('h2', {}, 'Storico e backup'),
-      h('p', { class: 'muted' }, 'Il file storico preparato da Claude e i backup hanno lo stesso formato: importarli più volte non crea doppioni.'),
+      h('h2', {}, 'Excel della lista movimenti (facoltativo)'),
+      h('p', { class: 'muted' }, 'Serve solo per vedere i mesi non ancora coperti da un estratto conto. Quando poi importi l\'estratto conto dello stesso periodo, i movimenti già arrivati dall\'Excel vengono riconosciuti e non raddoppiano.'),
+      h('button', { class: 'btn', onclick: () => fileExcel.click() }, 'Importa Excel Intesa'), fileExcel),
+    h('section', { class: 'card' },
+      h('h2', {}, 'Regole, fasi e backup'),
+      h('p', { class: 'muted' }, 'Backup e file di regole hanno lo stesso formato: importarli più volte non crea doppioni.'),
       h('div', { class: 'btn-row' },
-        h('button', { class: 'btn', onclick: () => fileJson.click() }, 'Importa storico o backup'), fileJson,
+        h('button', { class: 'btn', onclick: () => fileJson.click() }, 'Importa backup o regole'), fileJson,
         h('button', { class: 'btn', onclick: exportBackup, disabled: !state.txs.length }, 'Esporta backup')),
       h('p', { class: `small ${daysSinceBackup == null || daysSinceBackup > 35 ? 'warn' : 'muted'}` },
         state.meta.lastBackup ? `Ultimo backup: ${daysSinceBackup} giorni fa.` : 'Nessun backup ancora. I dati vivono solo in questo browser: esporta un backup e salvalo su Drive.')),
     h('section', { class: 'card' },
       h('h2', {}, 'Dati presenti'),
       b ? h('p', {}, `${state.txs.length} movimenti dal ${fmtDate(b.min)} al ${fmtDate(b.max)}.`) : h('p', { class: 'muted' }, 'Nessun movimento.'),
+      st.list.length ? h('p', {}, `${st.list.length} estratti conto, dal ${fmtDate(st.list[0].startDate)} al ${fmtDate(st.list.at(-1).endDate)}.`) : null,
+      ...st.gaps.map((g) => h('p', { class: 'warn small' }, `Manca l'estratto conto tra il ${fmtDate(g.from)} e il ${fmtDate(g.to)}: il saldo passa da ${euro(g.fromBalance, 2)} a ${euro(g.toBalance, 2)}. Scaricalo dall'Archivio e importalo.`)),
       state.meta.imports.length ? h('table', { class: 'table compact' },
         h('thead', {}, h('tr', {}, h('th', {}, 'Import'), h('th', {}, 'File'), h('th', { class: 'num' }, 'Nuovi'), h('th', { class: 'num' }, 'Doppioni'))),
         h('tbody', {}, ...state.meta.imports.slice(-10).reverse().map((i) => h('tr', {},
           h('td', {}, fmtDate(i.at.slice(0, 10))), h('td', { class: 'wrap' }, i.file), h('td', { class: 'num' }, String(i.added)), h('td', { class: 'num' }, String(i.duplicates))))))
         : null));
+}
+
+function statementsSummary() {
+  const list = Object.values(state.meta.statements || {}).sort((a, b) => (a.endDate < b.endDate ? -1 : 1));
+  const gaps = [];
+  for (let i = 1; i < list.length; i++) {
+    if (list[i].startDate > list[i - 1].endDate || Math.abs(list[i].start - list[i - 1].end) > 0.005) {
+      gaps.push({ from: list[i - 1].endDate, to: list[i].startDate, fromBalance: list[i - 1].end, toBalance: list[i].start });
+    }
+  }
+  return { list, gaps };
+}
+
+// Unisce movimenti nuovi a quelli presenti.
+// 1. Stesso id = stesso movimento (stesso file o stesso periodo riscaricato).
+// 2. Tra fonti diverse (Excel e PDF descrivono lo stesso movimento con testi e date leggermente diversi):
+//    stesso importo e date entro 4 giorni = stesso movimento. Ogni movimento presente si abbina una volta sola.
+async function mergeTransactions(incoming) {
+  const existing = new Set(state.txs.map((t) => t.id));
+  const pool = new Map();
+  for (const t of state.txs) {
+    const k = Math.round(t.amount * 100);
+    if (!pool.has(k)) pool.set(k, []);
+    pool.get(k).push(t);
+  }
+  const used = new Set();
+  const dayMs = 86400000;
+  const fresh = [];
+  let dup = 0, crossDup = 0;
+  const now = new Date().toISOString();
+  for (const t of incoming) {
+    if (existing.has(t.id)) { dup++; continue; }
+    const cands = (pool.get(Math.round(t.amount * 100)) || []).filter((x) => x.source !== t.source && !used.has(x.id)
+      && Math.abs(Date.parse(x.date) - Date.parse(t.date)) <= 4 * dayMs);
+    if (cands.length) {
+      cands.sort((a, b) => Math.abs(Date.parse(a.date) - Date.parse(t.date)) - Math.abs(Date.parse(b.date) - Date.parse(t.date)));
+      used.add(cands[0].id);
+      crossDup++;
+      continue;
+    }
+    Object.assign(t, categorize({ ...t, categorySource: 'none' }, state.rules), { importedAt: now });
+    fresh.push(t);
+  }
+  await db.putMany('tx', fresh);
+  state.txs.push(...fresh);
+  await linkRefunds();
+  return { fresh, dup, crossDup };
+}
+
+// Uno storno prende la categoria del pagamento che annulla (stesso importo, nei 120 giorni prima).
+async function linkRefunds() {
+  const changed = [];
+  const byAmount = new Map();
+  for (const t of state.txs) if (t.amount < 0) {
+    const k = Math.round(-t.amount * 100);
+    if (!byAmount.has(k)) byAmount.set(k, []);
+    byAmount.get(k).push(t);
+  }
+  for (const t of state.txs) {
+    if (t.amount <= 0 || t.categorySource === 'manual' || !/STORNO/.test(normText(t.op))) continue;
+    const orig = (byAmount.get(Math.round(t.amount * 100)) || [])
+      .filter((x) => x.date <= t.date && Date.parse(t.date) - Date.parse(x.date) <= 120 * 86400000 && x.category)
+      .sort((a, b) => (a.date < b.date ? 1 : -1))[0];
+    const category = orig ? orig.category : 'Altre spese';
+    if (t.category !== category) { t.category = category; t.categorySource = 'refund'; changed.push(t); }
+  }
+  if (changed.length) await db.putMany('tx', changed);
+}
+
+let pdfjsPromise;
+function loadPdfjs() {
+  if (!pdfjsPromise) {
+    pdfjsPromise = import('../vendor/pdfjs/pdf.min.mjs').then((lib) => {
+      lib.GlobalWorkerOptions.workerSrc = new URL('../vendor/pdfjs/pdf.worker.min.mjs', import.meta.url).href;
+      return lib;
+    });
+  }
+  return pdfjsPromise;
+}
+
+async function importPdfs(files) {
+  const report = $('#import-report');
+  report.replaceChildren(h('div', { class: 'report' }, `Leggo ${files.length} file…`));
+  const lib = await loadPdfjs();
+  state.meta.statements = state.meta.statements || {};
+  const rows = [];
+  let added = 0, dupTot = 0, crossTot = 0, uncat = 0;
+  for (const f of files.sort((a, b) => a.name.localeCompare(b.name))) {
+    try {
+      const r = await parseIntesaPdf(new Uint8Array(await f.arrayBuffer()), lib);
+      const label = `${fmtDate(r.startDate)} – ${fmtDate(r.endDate)}`;
+      if (!r.balanced) {
+        rows.push({ file: f.name, label, key: r.endDate, text: `non importato: la somma dei movimenti (${euro(r.sum, 2)}) non torna con i saldi. Mandalo a Claude per controllare il formato.`, bad: true });
+        continue;
+      }
+      const { fresh, dup, crossDup } = await mergeTransactions(r.transactions);
+      state.meta.statements[`${r.statementNo}|${r.endDate}`] = { statementNo: r.statementNo, startDate: r.startDate, endDate: r.endDate, start: r.start, end: r.end, n: r.transactions.length, file: f.name };
+      added += fresh.length; dupTot += dup; crossTot += crossDup; uncat += fresh.filter((t) => !t.category).length;
+      rows.push({ file: f.name, label, key: r.endDate, text: fresh.length ? `${fresh.length} nuovi${crossDup ? `, ${crossDup} già arrivati dall'Excel` : ''}` : 'già importato' });
+      state.meta.imports.push({ at: new Date().toISOString(), file: f.name, added: fresh.length, duplicates: dup + crossDup });
+    } catch (err) {
+      rows.push({ file: f.name, label: '', key: '9999', text: `non letto: ${err.message || err}`, bad: true });
+    }
+  }
+  rows.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+  await db.setMeta('statements', state.meta.statements);
+  await db.setMeta('imports', state.meta.imports);
+  render();
+  const gaps = statementsSummary().gaps;
+  $('#import-report').replaceChildren(h('div', { class: `report ${rows.some((r) => r.bad) ? 'error' : ''}` },
+    h('strong', {}, `${added} movimenti nuovi da ${files.length} file`),
+    h('ul', {}, ...rows.map((r) => h('li', { class: r.bad ? 'warn' : '' }, `${r.label || r.file}: ${r.text}`))),
+    gaps.length ? h('p', { class: 'warn small' }, (gaps.length === 1 ? 'Manca un estratto conto' : `Mancano ${gaps.length} estratti conto`) + ': vedi "Dati presenti".') : null,
+    uncat ? h('button', { class: 'btn primary', onclick: () => { state.filter = { q: '', category: '', only: 'uncat' }; go('list'); } }, `Categorizza ${uncat} movimenti`) : null));
 }
 
 async function importExcel(file) {
@@ -469,31 +595,17 @@ async function importExcel(file) {
     const buf = await file.arrayBuffer();
     if (!window.XLSX) throw new Error('Libreria Excel non caricata: riapri l\'app con la connessione attiva una volta.');
     const parsed = parseIntesaWorkbook(new Uint8Array(buf), window.XLSX);
-    const existing = new Set(state.txs.map((t) => t.id));
-    // Doppioni "morbidi": stesso giorno e importo di un movimento dello storico ricavato dai PDF.
-    const soft = new Map();
-    for (const t of state.txs) if (t.source !== 'excel') { const k = `${t.date}|${Math.round(t.amount * 100)}`; soft.set(k, (soft.get(k) || 0) + 1); }
-    const fresh = [];
-    let dup = 0, softDup = 0;
+    const { fresh, dup, crossDup } = await mergeTransactions(parsed.transactions);
     const now = new Date().toISOString();
-    for (const t of parsed.transactions) {
-      if (existing.has(t.id)) { dup++; continue; }
-      const k = `${t.date}|${Math.round(t.amount * 100)}`;
-      if (soft.get(k) > 0) { soft.set(k, soft.get(k) - 1); softDup++; continue; }
-      Object.assign(t, categorize({ ...t, categorySource: 'none' }, state.rules), { importedAt: now });
-      fresh.push(t);
-    }
-    await db.putMany('tx', fresh);
-    state.txs.push(...fresh);
     const range = parsed.transactions.length ? `${fmtDate(parsed.transactions[0].date)} – ${fmtDate(parsed.transactions.at(-1).date)}` : '';
-    state.meta.imports.push({ at: now, file: file.name, added: fresh.length, duplicates: dup + softDup });
+    state.meta.imports.push({ at: now, file: file.name, added: fresh.length, duplicates: dup + crossDup });
     await db.setMeta('imports', state.meta.imports);
     const uncat = fresh.filter((t) => !t.category).length;
     render();
     $('#import-report').replaceChildren(h('div', { class: 'report' },
       h('strong', {}, `${fresh.length} movimenti nuovi`), range ? ` (${range})` : '',
       h('ul', {},
-        h('li', {}, `${dup} già presenti${softDup ? `, più ${softDup} già nello storico` : ''}`),
+        h('li', {}, `${dup} già presenti${crossDup ? `, più ${crossDup} già arrivati da un estratto conto` : ''}`),
         parsed.skippedPending ? h('li', {}, `${parsed.skippedPending} non ancora contabilizzati, ignorati: arriveranno col prossimo import`) : null,
         parsed.skippedInvalid ? h('li', {}, `${parsed.skippedInvalid} righe senza data o importo ignorate`) : null,
         h('li', {}, uncat ? `${uncat} da categorizzare` : 'Tutti categorizzati')),

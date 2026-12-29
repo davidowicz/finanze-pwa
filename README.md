@@ -1,6 +1,6 @@
 # Finanze – dashboard personale (step 1: Intesa Sanpaolo)
 
-PWA che legge la "Lista movimenti" esportata da Intesa Sanpaolo e mostra entrate, uscite e risparmi per fase di vita.
+PWA che legge gli estratti conto PDF di Intesa Sanpaolo (e, facoltativo, la "Lista movimenti" in Excel) e mostra entrate, uscite, risparmi e investimenti per fase di vita.
 Gira tutta nel browser: nessun server, nessuna build, nessuna dipendenza da installare.
 I movimenti restano nel dispositivo (IndexedDB); il repository contiene solo il codice.
 
@@ -10,6 +10,7 @@ I movimenti restano nel dispositivo (IndexedDB); il repository contiene solo il 
 | --- | --- |
 | `index.html`, `css/app.css` | Interfaccia, tema chiaro e scuro |
 | `js/app.js` | Viste (Panoramica, Fasi, Movimenti, Importa, Regole), import ed export |
+| `js/intesa-pdf.js` | Parser degli estratti conto PDF, con verifica di saldo iniziale e finale |
 | `js/intesa.js` | Parser dell'Excel Intesa, chiavi anti-doppione, suggerimento parola chiave |
 | `js/categories.js` | Categorie, regole predefinite, logica di categorizzazione |
 | `js/stats.js` | Totali, serie mensili, statistiche per fase, investimenti e piani di accumulo |
@@ -17,6 +18,7 @@ I movimenti restano nel dispositivo (IndexedDB); il repository contiene solo il 
 | `js/db.js` | Archivio IndexedDB |
 | `sw.js`, `manifest.webmanifest`, `icons/` | Installazione come app e funzionamento offline |
 | `vendor/xlsx.full.min.js` | SheetJS 0.18.5 per leggere i file Excel |
+| `vendor/pdfjs/` | pdf.js 6.5 (Mozilla, licenza Apache 2.0) per leggere i PDF |
 
 ## Prima volta su Windows
 
@@ -48,11 +50,12 @@ Apri l'indirizzo in Chrome → menu ⋮ → "Aggiungi a schermata Home" (o "Inst
 
 ## Uso
 
-- **Storico, una volta sola:** Importa → "Importa storico o backup" → il file `.json` preparato da Claude.
-- **Ogni mese:** app Intesa → Conti → Vai alla sezione → conto → Visualizza tutti → imbuto (dal 1° del mese scorso a oggi) → Scarica PDF / Excel → Excel. Poi nella PWA: Importa → "Importa Excel Intesa". I doppioni vengono scartati, i movimenti non ancora contabilizzati vengono ignorati e arrivano col prossimo import.
+- **Estratti conto:** Dati → "Importa estratti conto PDF" → scegli uno o più PDF, anche tutti quelli della cartella su Google Drive (il selettore di file di Android mostra Drive). Quelli già importati vengono saltati. Ogni estratto viene controllato: saldo iniziale + movimenti deve dare il saldo finale, altrimenti non viene importato. In "Dati presenti" l'app segnala gli estratti mancanti tra uno e l'altro.
+- **Regole e fasi iniziali:** Dati → "Importa backup o regole" → `regole-e-fasi.json`.
+- **Mesi non ancora in un estratto conto (facoltativo):** app Intesa → Conti → Vai alla sezione → conto → Visualizza tutti → imbuto → Scarica PDF / Excel → Excel, poi "Importa Excel Intesa". Quando arriva l'estratto conto dello stesso periodo, i movimenti già presenti dall'Excel vengono riconosciuti (stesso importo, date entro 4 giorni) e non raddoppiano.
 - **Categorie:** i movimenti nuovi vengono classificati da regole. Quelli sconosciuti finiscono in "Da categorizzare": li assegni con un tocco e puoi creare una regola che vale anche per il futuro.
 - **Investimenti:** la scheda Investimenti mostra quanto hai versato, ricavandolo solo dai movimenti del conto. Due categorie contano come risparmio investito, non come spesa: "PAC e fondi" (sottoscrizioni, piani di accumulo, titoli dentro Intesa, riconosciuti dalla causale) e "Bonifici per investire" (bonifici verso broker o verso un tuo conto da cui poi investi). I bonifici in uscita da 1.000 € in su non ancora classificati compaiono in "Bonifici grandi da verificare": confermali con un tocco e crea una regola sul beneficiario o sull'IBAN, così i prossimi vengono riconosciuti da soli. Un importo positivo in queste categorie (rimborso quote, vendita, bonifico di ritorno) riduce il versato netto. Il valore di mercato degli investimenti non è ricavabile dall'estratto conto.
-- **Fasi:** inserisci nome, inizio e fine di ogni fase nella scheda Fasi. Tutti i confronti partono da lì.
+- **Fasi:** inserisci nome, inizio e fine di ogni fase nella scheda Fasi; la fase in corso può restare senza fine. Le medie dividono per i mesi che hanno movimenti, quindi un estratto mancante non le abbassa.
 - **Backup:** Importa → "Esporta backup", poi salva il file su Drive. I dati vivono solo nel browser che li ha importati: senza backup, cancellare i dati di Chrome li cancella. Per vedere gli stessi dati sul PC, importa lì lo stesso backup.
 
 ## Modificare il codice

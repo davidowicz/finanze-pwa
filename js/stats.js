@@ -42,9 +42,9 @@ export function summarize(txs, from, to) {
     else if (kind === 'investimento') invested += value;
   }
   const dates = sel.map((t) => t.date).sort();
-  const first = from || dates[0];
-  const last = to || dates.at(-1);
-  const months = first && last ? monthRange(monthKey(first), monthKey(last)).length : 0;
+  // Le medie dividono per i mesi che hanno movimenti: un estratto conto mancante o una fase
+  // ancora in corso non abbassano le medie con mesi vuoti.
+  const months = new Set(dates.map(monthKey)).size;
   return {
     count: sel.length, income, spending, savings: income - spending,
     // Il risparmio comprende ciò che è stato investito: la liquidità è la parte rimasta sul conto.
@@ -60,7 +60,8 @@ export function monthlySeries(txs, from, to) {
   const sel = txs.filter((t) => inPeriod(t, from, to));
   if (!sel.length) return [];
   const dates = sel.map((t) => t.date).sort();
-  const months = monthRange(monthKey(from || dates[0]), monthKey(to || dates.at(-1)));
+  const last = to && to < dates.at(-1) ? to : dates.at(-1);
+  const months = monthRange(monthKey(from && from > dates[0] ? from : dates[0]), monthKey(last));
   const map = new Map(months.map((m) => [m, { month: m, income: 0, spending: 0, invested: 0 }]));
   for (const t of sel) {
     const row = map.get(monthKey(t.date));
@@ -91,7 +92,7 @@ export function phaseStats(txs, phases) {
     .slice()
     .sort((a, b) => (a.start < b.start ? -1 : 1))
     .map((p) => {
-      const s = summarize(txs, p.start, p.end);
+      const s = summarize(txs, p.start, p.end || null);
       const byGroup = Object.fromEntries(GROUPS.map((g) => [g, 0]));
       for (const c of s.byCategory) byGroup[groupOf(c.name)] += c.perMonth;
       return {
@@ -122,6 +123,15 @@ const planKey = (t) => normText(`${t.op} ${t.details}`)
   .trim()
   .slice(0, 120);
 
+// Nome leggibile di un piano: le parole che restano togliendo quelle generiche, i numeri e i trattini.
+// Es. "FONDO SOTTOSCRITTO - LE23 - DEPOSITO 12345/000000000000" -> "LE23".
+const GENERIC_PLAN_WORDS = /^(INVESTIMENTO|INVESTIMENTI|IN|FONDI|FONDO|COMUNI|COMUNE|SOTTOSCRITTO|SOTTOSCRIZIONE|DEPOSITO|DOSSIER|VERSAMENTO|VERSAMENTI|PIANO|PIANI|DI|ACCUMULO|PAC|ADDEBITO|AGGIUNTIVO|RATA|DEL|AL|N\.?)$/;
+function planName(t) {
+  const words = normText(`${t.op} ${t.details}`).trim().split(' ')
+    .filter((w) => w.length > 1 && !GENERIC_PLAN_WORDS.test(w) && !/^[\d/.,-]+$/.test(w) && !/^\d{6,}/.test(w));
+  return words.slice(0, 4).join(' ');
+}
+
 export function investStats(txs, from, to) {
   const sel = txs.filter((t) => inPeriod(t, from, to) && categoryKind(t.category, t.amount) === 'investimento');
   const byCat = {};
@@ -149,7 +159,7 @@ export function investStats(txs, from, to) {
     const items = g.items.slice().sort((a, b) => (a.date < b.date ? -1 : 1));
     const amounts = items.map((t) => -t.amount).sort((a, b) => a - b);
     return {
-      name: g.key.replace(/\b(VERSAMENTO|VERSAMENTI|PIANO|PIANI|DI|ACCUMULO|PAC|ADDEBITO|SOTTOSCRIZIONE|AGGIUNTIVO)\b/g, ' ').replace(/\s+/g, ' ').trim() || items.at(-1).op || g.key,
+      name: planName(items.at(-1)) || g.key,
       key: g.key,
       count: items.length,
       first: items[0].date,
