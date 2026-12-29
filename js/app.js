@@ -777,10 +777,11 @@ async function importJson(file) {
     state.rules = [...state.rules.filter((r) => !inIds.has(r.id)), ...incomingRules]
       .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
     const newRules = incomingRules;
-    const phaseIds = new Set(state.phases.map((p) => p.id));
-    const newPhases = (data.phases || []).filter((p) => p.id && !phaseIds.has(p.id));
+    // Come per le regole, una fase con lo stesso id viene aggiornata con le date del file.
+    const newPhases = (data.phases || []).filter((p) => p.id && p.name && p.start);
     await db.putMany('phases', newPhases);
-    state.phases.push(...newPhases);
+    const phIds = new Set(newPhases.map((p) => p.id));
+    state.phases = [...state.phases.filter((p) => !phIds.has(p.id)), ...newPhases];
     if (data.meta?.customCategories) { addCustomCategories(data.meta.customCategories); await db.setMeta('customCategories', customCategories()); }
     if (data.meta?.historyCutoff) { state.meta.historyCutoff = data.meta.historyCutoff; await db.setMeta('historyCutoff', data.meta.historyCutoff); }
     await recategorizeAll();
