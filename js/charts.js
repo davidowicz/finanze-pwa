@@ -97,7 +97,7 @@ export function lineChart(container, opts) {
   const W = Math.max(280, container.clientWidth);
   const H = opts.height || 230;
   const m = { l: 52, r: 12, t: bands.length ? 26 : 12, b: 26 };
-  const all = series.flatMap((s) => s.values);
+  const all = series.flatMap((s) => s.values).filter((v) => v != null);
   let lo = Math.min(0, ...all), hi = Math.max(0, ...all);
   const ticks = niceTicks(lo, hi, 4);
   lo = ticks[0]; hi = ticks.at(-1);
@@ -138,11 +138,19 @@ export function lineChart(container, opts) {
 
   // Serie
   for (const s of series) {
-    const pts = s.values.map((v, i) => `${X(i)},${Y(v)}`);
-    if (s.area) {
-      el('path', { d: `M${X(0)},${Y(0)}L${pts.join('L')}L${X(n - 1)},${Y(0)}Z`, fill: s.color, 'fill-opacity': 0.1, stroke: 'none' }, svg);
+    // Un valore null interrompe la linea (mese senza dati): niente segmenti inventati.
+    const runs = [];
+    let cur = [];
+    s.values.forEach((v, i) => { if (v == null) { if (cur.length) runs.push(cur); cur = []; } else cur.push(i); });
+    if (cur.length) runs.push(cur);
+    for (const run of runs) {
+      const pts = run.map((i) => `${X(i)},${Y(s.values[i])}`);
+      if (s.area) {
+        el('path', { d: `M${X(run[0])},${Y(0)}L${pts.join('L')}L${X(run.at(-1))},${Y(0)}Z`, fill: s.color, 'fill-opacity': 0.1, stroke: 'none' }, svg);
+      }
+      if (run.length === 1) el('circle', { cx: X(run[0]), cy: Y(s.values[run[0]]), r: 2.5, fill: s.color }, svg);
+      else el('path', { d: `M${pts.join('L')}`, fill: 'none', stroke: s.color, 'stroke-width': 2, 'stroke-linejoin': 'round', 'stroke-linecap': 'round' }, svg);
     }
-    el('path', { d: `M${pts.join('L')}`, fill: 'none', stroke: s.color, 'stroke-width': 2, 'stroke-linejoin': 'round', 'stroke-linecap': 'round' }, svg);
   }
 
   // Interazione: mirino che si aggancia al mese più vicino
@@ -156,12 +164,12 @@ export function lineChart(container, opts) {
     cross.setAttribute('x1', X(i)); cross.setAttribute('x2', X(i));
     cross.setAttribute('visibility', 'visible');
     series.forEach((s, k) => {
-      dots[k].setAttribute('cx', X(i)); dots[k].setAttribute('cy', Y(s.values[i]));
-      dots[k].setAttribute('visibility', 'visible');
+      dots[k].setAttribute('cx', X(i)); dots[k].setAttribute('cy', Y(s.values[i] ?? 0));
+      dots[k].setAttribute('visibility', s.values[i] == null ? 'hidden' : 'visible');
     });
     const fmt = opts.format || ((v) => euro(v));
     const band = bands.find((b) => months[i] >= b.start.slice(0, 7) && months[i] <= b.end.slice(0, 7));
-    const rows = series.map((s) => ({ name: s.name, value: fmt(s.values[i]), color: s.color }));
+    const rows = series.map((s) => ({ name: s.name, value: s.values[i] == null ? 'nessun dato' : fmt(s.values[i]), color: s.color }));
     if (opts.extraTip) rows.push(...opts.extraTip(i));
     fillTip(tip, band ? `${monthLabel(months[i])} · ${band.label}` : monthLabel(months[i]), rows);
     const rect = svg.getBoundingClientRect();

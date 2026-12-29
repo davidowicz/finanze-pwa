@@ -14,62 +14,135 @@ export function monthRange(fromMonth, toMonth) {
   return out;
 }
 
-export function inPeriod(t, from, to) {
-  return (!from || t.date >= from) && (!to || t.date <= to);
+// ---------- Mese di competenza degli stipendi ----------
+// Molti datori pagano il mese dopo ("competenze mese di giugno" accreditate il 10 luglio): lo stipendio
+// va contato nel mese in cui è stato guadagnato, altrimenti il primo e l'ultimo mese di ogni lavoro risultano falsati.
+const MESI = ['GENNAIO', 'FEBBRAIO', 'MARZO', 'APRILE', 'MAGGIO', 'GIUGNO', 'LUGLIO', 'AGOSTO', 'SETTEMBRE', 'OTTOBRE', 'NOVEMBRE', 'DICEMBRE'];
+const MESE_RE = new RegExp(`\\b(${MESI.join('|')})\\b\\s*(\\d{4})?`);
+
+export function competenceMonth(t) {
+  if (t.category !== 'Stipendio') return null;
+  const text = normText(`${t.op} ${t.details}`);
+  let m = text.match(/STIPENDI DEL (\d{2})\/(\d{4})/);
+  if (m) return `${m[2]}-${m[1]}`;
+  m = text.match(MESE_RE);
+  if (m) {
+    const mm = MESI.indexOf(m[1]) + 1;
+    let yy = m[2] ? Number(m[2]) : Number(t.date.slice(0, 4));
+    if (!m[2] && mm > Number(t.date.slice(5, 7))) yy -= 1;
+    return `${yy}-${String(mm).padStart(2, '0')}`;
+  }
+  return null;
 }
+
+// Data usata per mesi e fasi: per gli stipendi il mese di competenza, per tutto il resto la data contabile.
+export function effDate(t) {
+  const cm = competenceMonth(t);
+  return cm ? `${cm}-15` : t.date;
+}
+
+export function inPeriod(t, from, to) {
+  const d = effDate(t);
+  return (!from || d >= from) && (!to || d <= to);
+}
+
+export const incomeType = (name) => (CATEGORIES.find((c) => c.name === name) || {}).incomeType || 'straordinaria';
 
 // Contributo di un movimento: spesa positiva = soldi usciti, entrata positiva = soldi entrati.
 export function contribution(t) {
   const kind = categoryKind(t.category, t.amount);
   if (kind === 'spesa') return { kind, value: -t.amount };
-  if (kind === 'entrata') return { kind, value: t.amount };
+  if (kind === 'entrata') return { kind, value: t.amount, incomeType: incomeType(t.category) };
   if (kind === 'investimento') return { kind, value: -t.amount };
   return { kind, value: 0 };
 }
 
-export function summarize(txs, from, to) {
-  const sel = txs.filter((t) => inPeriod(t, from, to));
-  let income = 0, spending = 0, invested = 0, uncategorized = 0;
-  const byCat = new Map();
-  for (const t of sel) {
-    const { kind, value } = contribution(t);
-    if (!t.category) uncategorized++;
-    if (kind === 'spesa') {
-      spending += value;
-      const k = t.category || UNCATEGORIZED;
-      byCat.set(k, (byCat.get(k) || 0) + value);
-    } else if (kind === 'entrata') income += value;
-    else if (kind === 'investimento') invested += value;
+// Ultimo mese "completo": dopo l'ultimo stipendio arrivato i mesi in fondo ai dati non hanno ancora
+// lo stipendio (arriva il mese dopo) e falserebbero medie e grafici, quindi restano fuori.
+export function completeUntil(txs) {
+  let lastSalary = null, lastData = null;
+  for (const t of txs) {
+    const m = monthKey(effDate(t));
+    if (!lastData || m > lastData) lastData = m;
+    if (t.category === 'Stipendio' && t.amount > 0 && (!lastSalary || m > lastSalary)) lastSalary = m;
   }
-  const dates = sel.map((t) => t.date).sort();
+  if (!lastSalary || !lastData || lastSalary >= lastData) return { until: null, excluded: [] };
+  return { until: lastSalary, excluded: monthRange(lastSalary, lastData).slice(1) };
+}
+
+// Piani di accumulo: versamenti "PAC e fondi" con la stessa causale (numeri e date tolti) ripetuti almeno 3 volte.
+const planKey = (t) => normText(`${t.op} ${t.details}`)
+  .replace(/\d+/g, ' ')
+  .replace(/\b(DEL|AL|ORE|N|NR|RIF|CRO|TRN|DATA|VALUTA|RATA|MESE)\b/g, ' ')
+  .replace(/[^A-Z ]/g, ' ')
+  .replace(/\s+/g, ' ')
+  .trim()
+  .slice(0, 120);
+
+export function recurringPlanKeys(txs) {
+  const n = new Map();
+  for (const t of txs) if (t.category === 'PAC e fondi' && t.amount < 0) n.set(planKey(t), (n.get(planKey(t)) || 0) + 1);
+  return new Set([...n].filter(([, c]) => c >= 3).map(([k]) => k));
+}
+export const isRecurringInvestment = (t, keys) => t.category === 'PAC e fondi' && t.amount < 0 && keys.has(planKey(t));
+
+export function summarize(txs, from, to, opts = {}) {
+  const { until } = opts.ignoreIncomplete ? { until: null } : completeUntil(txs);
+  const keys = opts.planKeys || recurringPlanKeys(txs);
+  const sel = txs.filter((t) => inPeriod(t, from, to) && (!until || monthKey(effDate(t)) <= until));
+  let work = 0, extra = 0, salary = 0, spending = 0, invested = 0, investedRecurring = 0, uncategorized = 0;
+  const byCat = new Map();
+  const salaryMonths = new Set();
+  for (const t of sel) {
+    const c = contribution(t);
+    if (!t.category) uncategorized++;
+    if (c.kind === 'spesa') {
+      spending += c.value;
+      const k = t.category || UNCATEGORIZED;
+      byCat.set(k, (byCat.get(k) || 0) + c.value);
+    } else if (c.kind === 'entrata') {
+      if (c.incomeType === 'lavoro') work += c.value; else extra += c.value;
+      if (t.category === 'Stipendio' && t.amount > 0) { salary += t.amount; salaryMonths.add(monthKey(effDate(t))); }
+    } else if (c.kind === 'investimento') {
+      invested += c.value;
+      if (isRecurringInvestment(t, keys)) investedRecurring += c.value;
+    }
+  }
   // Le medie dividono per i mesi che hanno movimenti: un estratto conto mancante o una fase
   // ancora in corso non abbassano le medie con mesi vuoti.
-  const months = new Set(dates.map(monthKey)).size;
+  const months = new Set(sel.map((t) => monthKey(effDate(t)))).size;
+  const income = work + extra;
   return {
-    count: sel.length, income, spending, savings: income - spending,
-    // Il risparmio comprende ciò che è stato investito: la liquidità è la parte rimasta sul conto.
-    invested, liquid: income - spending - invested,
-    rate: income > 0 ? (income - spending) / income : null,
-    months, uncategorized,
+    count: sel.length, months, uncategorized,
+    work, extra, income, salary, salaryMonths: salaryMonths.size,
+    salaryPerMonth: salaryMonths.size ? salary / salaryMonths.size : 0,
+    spending,
+    // Risparmio dal lavoro: quello che resta dello stipendio dopo le spese. Il tasso si calcola su questo,
+    // così regali e aiuti di famiglia non gonfiano la percentuale.
+    workSavings: work - spending,
+    rate: work > 0 ? (work - spending) / work : null,
+    savings: income - spending,
+    invested, investedRecurring, investedOneOff: invested - investedRecurring,
+    liquid: income - spending - invested,
     byCategory: [...byCat.entries()].map(([name, total]) => ({ name, total, perMonth: months ? total / months : 0 }))
       .sort((a, b) => b.total - a.total),
   };
 }
 
-export function monthlySeries(txs, from, to) {
-  const sel = txs.filter((t) => inPeriod(t, from, to));
+export function monthlySeries(txs, from, to, opts = {}) {
+  const { until } = opts.ignoreIncomplete ? { until: null } : completeUntil(txs);
+  const sel = txs.filter((t) => inPeriod(t, from, to) && (!until || monthKey(effDate(t)) <= until));
   if (!sel.length) return [];
-  const dates = sel.map((t) => t.date).sort();
-  const last = to && to < dates.at(-1) ? to : dates.at(-1);
-  const months = monthRange(monthKey(from && from > dates[0] ? from : dates[0]), monthKey(last));
-  const map = new Map(months.map((m) => [m, { month: m, income: 0, spending: 0, invested: 0 }]));
+  const ms = sel.map((t) => monthKey(effDate(t))).sort();
+  const months = monthRange(ms[0], ms.at(-1));
+  const map = new Map(months.map((m) => [m, { month: m, work: 0, extra: 0, income: 0, spending: 0, invested: 0 }]));
   for (const t of sel) {
-    const row = map.get(monthKey(t.date));
+    const row = map.get(monthKey(effDate(t)));
     if (!row) continue;
-    const { kind, value } = contribution(t);
-    if (kind === 'spesa') row.spending += value;
-    else if (kind === 'entrata') row.income += value;
-    else if (kind === 'investimento') row.invested += value;
+    const c = contribution(t);
+    if (c.kind === 'spesa') row.spending += c.value;
+    else if (c.kind === 'entrata') { row.income += c.value; if (c.incomeType === 'lavoro') row.work += c.value; else row.extra += c.value; }
+    else if (c.kind === 'investimento') row.invested += c.value;
   }
   let cum = 0, cumInv = 0;
   return months.map((m) => {
@@ -84,24 +157,87 @@ export function monthlySeries(txs, from, to) {
   });
 }
 
+// ---------- Stipendio e scatti ----------
+function employerOf(t) {
+  const text = normText(`${t.op} ${t.details}`);
+  if (/POLIMI|POLITECNICO/.test(text)) return 'Politecnico di Milano';
+  const m = text.match(/MITT\.:\s*(.+?)\s+COD/);
+  let name = m ? m[1] : (t.op || 'Datore di lavoro');
+  name = name.replace(/\(.*$/, '').replace(/\bSOCIETA\b.*$/, '').trim();
+  for (let i = 0; i < 3; i++) name = name.replace(/\s+(S\.?P\.?A\.?|S\.?R\.?L\.?|SRLS|SNC|SAS)$/, '').trim();
+  return name.toLowerCase().replace(/(^|\s)\S/g, (c) => c.toUpperCase());
+}
+
+/**
+ * Stipendi per mese di competenza e per datore, con gli scatti (variazioni che durano) separati
+ * dagli importi una tantum (tredicesima, arretrati, conguagli).
+ */
+export function salaryStats(txs, threshold = 0.008) {
+  const map = new Map();
+  for (const t of txs) {
+    if (t.category !== 'Stipendio' || t.amount <= 0) continue;
+    const month = monthKey(effDate(t));
+    const emp = employerOf(t);
+    const k = `${emp}|${month}`;
+    const r = map.get(k) || { employer: emp, month, total: 0 };
+    r.total += t.amount;
+    map.set(k, r);
+  }
+  const rows = [...map.values()].sort((a, b) => (a.month < b.month ? -1 : 1));
+  const byEmp = new Map();
+  for (const r of rows) { if (!byEmp.has(r.employer)) byEmp.set(r.employer, []); byEmp.get(r.employer).push(r); }
+  const events = [];
+  const jobs = [];
+  const rel = (a, b) => Math.abs(a - b) / b;
+  for (const [employer, list] of byEmp) {
+    const vals = list.map((r) => r.total);
+    let i0 = 0;
+    if (vals.length > 1 && vals[0] < 0.6 * vals[1]) {
+      events.push({ month: list[0].month, employer, type: 'primo mese parziale', to: vals[0] });
+      i0 = 1;
+    }
+    events.push({ month: list[i0].month, employer, type: 'inizio', to: vals[i0] });
+    let level = vals[i0];
+    for (let i = i0 + 1; i < vals.length; i++) {
+      if (rel(vals[i], level) <= threshold) continue;
+      const next = vals[i + 1];
+      if (next != null && rel(next, level) <= threshold) {
+        events.push({ month: list[i].month, employer, type: 'una tantum', from: level, to: vals[i] });
+      } else if (next != null && rel(next, vals[i]) <= threshold) {
+        events.push({ month: list[i].month, employer, type: vals[i] > level ? 'aumento' : 'riduzione', from: vals[i - 1], to: vals[i] });
+        level = vals[i];
+      } else if (next == null) {
+        events.push({ month: list[i].month, employer, type: 'ultimo mese, diverso', from: level, to: vals[i] });
+      } else {
+        events.push({ month: list[i].month, employer, type: 'una tantum', from: level, to: vals[i] });
+      }
+    }
+    const sorted = vals.slice(i0).sort((a, b) => a - b);
+    jobs.push({ employer, first: list[0].month, last: list.at(-1).month, months: list.length, typical: sorted[Math.floor(sorted.length / 2)], current: level });
+  }
+  return { rows, events: events.sort((a, b) => (a.month < b.month ? -1 : 1)), jobs: jobs.sort((a, b) => (a.first < b.first ? -1 : 1)) };
+}
+
 export const GROUPS = ['Casa', 'Essenziali', 'Discrezionali', 'Viaggi', 'Altro'];
 const groupOf = (name) => (CATEGORIES.find((c) => c.name === name) || { group: 'Altro' }).group;
 
 export function phaseStats(txs, phases) {
+  const planKeys = recurringPlanKeys(txs);
   return phases
     .slice()
     .sort((a, b) => (a.start < b.start ? -1 : 1))
     .map((p) => {
-      const s = summarize(txs, p.start, p.end || null);
+      const s = summarize(txs, p.start, p.end || null, { planKeys });
       const byGroup = Object.fromEntries(GROUPS.map((g) => [g, 0]));
       for (const c of s.byCategory) byGroup[groupOf(c.name)] += c.perMonth;
+      const pm = (v) => (s.months ? v / s.months : 0);
       return {
         ...p,
         ...s,
-        incomePerMonth: s.months ? s.income / s.months : 0,
-        spendingPerMonth: s.months ? s.spending / s.months : 0,
-        savingsPerMonth: s.months ? s.savings / s.months : 0,
-        investedPerMonth: s.months ? s.invested / s.months : 0,
+        workPerMonth: pm(s.work),
+        spendingPerMonth: pm(s.spending),
+        workSavingsPerMonth: pm(s.workSavings),
+        recurringPerMonth: pm(s.investedRecurring),
         byGroup,
       };
     });
@@ -115,14 +251,6 @@ export function dataBounds(txs) {
 }
 
 // ---------- Investimenti (solo dai movimenti del conto: importi versati, non il valore di mercato) ----------
-const planKey = (t) => normText(`${t.op} ${t.details}`)
-  .replace(/\d+/g, ' ')
-  .replace(/\b(DEL|AL|ORE|N|NR|RIF|CRO|TRN|DATA|VALUTA|RATA|MESE)\b/g, ' ')
-  .replace(/[^A-Z ]/g, ' ')
-  .replace(/\s+/g, ' ')
-  .trim()
-  .slice(0, 120);
-
 // Nome leggibile di un piano: le parole che restano togliendo quelle generiche, i numeri e i trattini.
 // Es. "FONDO SOTTOSCRITTO - LE23 - DEPOSITO 12345/000000000000" -> "LE23".
 const GENERIC_PLAN_WORDS = /^(INVESTIMENTO|INVESTIMENTI|IN|FONDI|FONDO|COMUNI|COMUNE|SOTTOSCRITTO|SOTTOSCRIZIONE|DEPOSITO|DOSSIER|VERSAMENTO|VERSAMENTI|PIANO|PIANI|DI|ACCUMULO|PAC|ADDEBITO|AGGIUNTIVO|RATA|DEL|AL|N\.?)$/;
@@ -183,6 +311,7 @@ export function investCandidates(txs, threshold = 1000) {
   return txs.filter((t) => t.amount <= -threshold
     && !t.investReviewed
     && categoryKind(t.category, t.amount) !== 'investimento'
+    && !['manual', 'rule', 'history'].includes(t.categorySource)
     && t.category !== 'Affitto'
     && /BONIFIC|GIROCONTO|GIROFONDI|DISPOSIZIONE/.test(normText(`${t.op} ${t.details}`)))
     .sort((a, b) => (a.date < b.date ? 1 : -1));

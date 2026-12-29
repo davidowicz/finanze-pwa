@@ -2,7 +2,7 @@ import * as db from './db.js';
 import { parseIntesaWorkbook, suggestKeyword, normText } from './intesa.js';
 import { parseIntesaPdf } from './intesa-pdf.js';
 import { CATEGORIES, UNCATEGORIZED, DEFAULT_RULES, INVEST_CATEGORIES, categorize, categoryKind, matchesRule } from './categories.js';
-import { summarize, monthlySeries, phaseStats, dataBounds, GROUPS, monthKey, investStats, investCandidates } from './stats.js';
+import { summarize, monthlySeries, phaseStats, dataBounds, GROUPS, monthKey, monthRange, investStats, investCandidates, salaryStats, completeUntil } from './stats.js';
 import { lineChart, hBarChart, euro, monthLabel } from './charts.js';
 
 const APP_ID = 'finanze-pwa';
@@ -145,25 +145,34 @@ function renderOverview(main) {
       `${s.uncategorized} movimenti da categorizzare in questo periodo`, h('span', { 'aria-hidden': 'true' }, ' →')));
   }
   const months = s.months || 1;
+  const pac = activePlans();
+  const inc = completeUntil(state.txs);
   main.append(h('section', { class: 'tiles' },
-    statTile('Risparmio al mese', euro(s.savings / months), `${euro(s.savings)} in ${s.months} mesi, investimenti compresi`),
-    statTile('Tasso di risparmio', pct(s.rate), 'quota delle entrate non spesa'),
-    statTile('Investito al mese', euro(s.invested / months), s.savings > 0 ? `${pct(s.invested / s.savings)} del risparmio` : `${euro(s.invested)} in totale`),
-    statTile('Rimasto sul conto al mese', euro(s.liquid / months), 'risparmio non investito'),
-    statTile('Entrate al mese', euro(s.income / months), `${euro(s.income)} in totale`),
-    statTile('Uscite al mese', euro(s.spending / months), 'solo spese, investimenti esclusi')));
+    statTile('Stipendio netto al mese', euro(s.salaryPerMonth), s.salaryMonths ? `media dei ${s.salaryMonths} mesi con stipendio` : 'nessuno stipendio nel periodo'),
+    statTile('Spese al mese', euro(s.spending / months), 'investimenti esclusi'),
+    statTile('Risparmio dal lavoro al mese', euro(s.workSavings / months), 'stipendi e compensi meno spese'),
+    statTile('Tasso di risparmio', pct(s.rate), 'sul reddito da lavoro'),
+    statTile('PAC al mese', euro(pac.monthly), pac.list.length ? `${pac.list.length} piani attivi; una tantum: ${euro(s.investedOneOff)} nel periodo` : `una tantum: ${euro(s.investedOneOff)} nel periodo`),
+    statTile('Entrate straordinarie', euro(s.extra), 'aiuti di famiglia, rimborsi, altro: fuori dal tasso')));
+  if (inc.excluded.length) {
+    main.append(h('p', { class: 'muted small' }, `${inc.excluded.map(monthLabel).join(', ')} non ${inc.excluded.length === 1 ? 'è' : 'sono'} nelle medie e nei grafici: lo stipendio di quel mese non è ancora arrivato.`));
+  }
 
   const css = getComputedStyle(document.documentElement);
   const c1 = css.getPropertyValue('--series-1').trim();
   const c2 = css.getPropertyValue('--series-2').trim();
   const c3 = css.getPropertyValue('--series-3').trim();
+  const c4 = css.getPropertyValue('--series-4').trim();
   const bands = phaseBands();
   const ms = series.map((r) => r.month);
-  main.append(chartCard('Entrate e uscite per mese', 'I picchi sono entrate o spese una tantum (tredicesima, regali, depositi): le medie per fase li spalmano.',
-    [{ name: 'Entrate', color: c1 }, { name: 'Uscite', color: c2 }],
-    (box) => lineChart(box, { months: ms, bands, label: 'Entrate e uscite per mese', series: [
-      { name: 'Entrate', color: c1, values: series.map((r) => r.income) },
-      { name: 'Uscite', color: c2, values: series.map((r) => r.spending) }] })));
+  main.append(chartCard('Entrate, spese e investimenti per mese', 'Stipendi per mese di competenza. I picchi gialli sono soldi arrivati da fuori (famiglia, rimborsi), quelli verdi i soldi spostati in investimenti.',
+    [{ name: 'Stipendio e compensi', color: c1 }, { name: 'Spese', color: c2 }, { name: 'Investimenti', color: c3 }, { name: 'Entrate straordinarie', color: c4 }],
+    (box) => lineChart(box, { months: ms, bands, label: 'Entrate, spese e investimenti per mese', series: [
+      { name: 'Stipendio e compensi', color: c1, values: series.map((r) => r.work) },
+      { name: 'Spese', color: c2, values: series.map((r) => r.spending) },
+      { name: 'Investimenti', color: c3, values: series.map((r) => r.invested) },
+      { name: 'Entrate straordinarie', color: c4, values: series.map((r) => r.extra) }] })));
+  main.append(salaryCard(from, to, c1));
   main.append(chartCard('Risparmio accumulato', 'Entrate meno spese dall\'inizio del periodo, e la parte spostata in investimenti (importi versati, non il valore di mercato).',
     [{ name: 'Risparmio totale', color: c1 }, { name: 'Di cui investito', color: c3 }],
     (box) => lineChart(box, { months: ms, bands, label: 'Risparmio accumulato e parte investita', series: [
@@ -179,29 +188,77 @@ function renderOverview(main) {
     })));
 }
 
+// Piani di accumulo ancora attivi: ultima rata entro 45 giorni dall'ultimo movimento.
+function activePlans() {
+  const inv = investStats(state.txs);
+  const b = dataBounds(state.txs);
+  if (!b) return { list: [], monthly: 0 };
+  const limit = new Date(Date.parse(b.max) - 45 * 86400000).toISOString().slice(0, 10);
+  const list = inv.plans.filter((p) => p.last >= limit);
+  return { list, monthly: list.reduce((a, p) => a + p.typical, 0) };
+}
+
+function salaryCard(from, to, color) {
+  const sal = salaryStats(state.txs);
+  const inRange = (m) => (!from || `${m}-15` >= from) && (!to || `${m}-15` <= to);
+  const rows = sal.rows.filter((r) => inRange(r.month));
+  const card = h('section', { class: 'card' }, h('h2', {}, 'Stipendio e scatti'));
+  if (!rows.length) { card.append(h('p', { class: 'muted' }, 'Nessuno stipendio nel periodo. Gli stipendi sono i movimenti nella categoria “Stipendio”.')); return card; }
+  card.append(h('p', { class: 'muted' }, 'Netto accreditato per mese di competenza. Uno scatto è una variazione che resta anche il mese dopo; tredicesime, conguagli e arretrati sono una tantum.'));
+  const have = [...new Set(rows.map((r) => r.month))].sort();
+  const months = monthRange(have[0], have.at(-1));
+  const box = h('div', { class: 'chart' });
+  card.append(box);
+  const totals = months.map((m) => { const rs = rows.filter((r) => r.month === m); return rs.length ? rs.reduce((a, r) => a + r.total, 0) : null; });
+  requestAnimationFrame(() => lineChart(box, { months, bands: phaseBands(), label: 'Stipendio netto per mese', series: [
+    { name: 'Stipendio netto', color, values: totals }],
+    extraTip: (i) => rows.filter((r) => r.month === months[i]).map((r) => ({ name: r.employer, value: euro(r.total, 2) })) }));
+  const jobs = sal.jobs.filter((j) => inRange(j.last) || inRange(j.first));
+  card.append(h('div', { class: 'job-list' }, ...jobs.map((j) => h('div', { class: 'job' },
+    h('div', { class: 'job-name' }, j.employer),
+    h('div', { class: 'muted small' }, `${monthLabel(j.first)} – ${monthLabel(j.last)} · ${j.months} mesi`),
+    h('div', { class: 'job-figs' }, h('span', {}, 'netto tipico ', h('strong', {}, euro(j.typical))), h('span', {}, 'ultimo livello ', h('strong', {}, euro(j.current))))))));
+  const ev = sal.events.filter((e) => inRange(e.month) && e.type !== 'inizio');
+  if (ev.length) {
+    const delta = (e) => {
+      if (e.from == null) return '';
+      const d = e.to - e.from;
+      return ` (${d >= 0 ? '+' : '−'}${euro(Math.abs(d), 2)}, ${d >= 0 ? '+' : '−'}${(Math.abs(d) / e.from * 100).toFixed(1).replace('.', ',')}%)`;
+    };
+    card.append(h('h3', { class: 'subhead' }, 'Variazioni'),
+      h('ul', { class: 'events' }, ...ev.slice().reverse().map((e) => h('li', { class: e.type === 'aumento' || e.type === 'riduzione' ? 'ev-main' : '' },
+        h('div', {}, h('strong', {}, `${monthLabel(e.month)} · ${e.type}`), h('span', { class: 'muted' }, ` · ${e.employer}`)),
+        h('div', { class: 'small' }, e.from != null ? `${euro(e.from, 2)} → ${euro(e.to, 2)}${delta(e)}` : euro(e.to, 2))))));
+  }
+  return card;
+}
+
 function renderPhases(main) {
   const stats = phaseStats(state.txs, state.phases);
   if (state.phases.length && state.txs.length) {
     const best = stats.reduce((a, b) => (b.rate != null && (a == null || b.rate > a.rate) ? b : a), null);
     main.append(h('section', { class: 'card' },
       h('h2', {}, 'Confronto tra fasi'),
-      best ? h('p', { class: 'lead' }, `Hai risparmiato la quota più alta del reddito in “${best.name}”: ${pct(best.rate)}, cioè ${euro(best.savingsPerMonth)} al mese.`) : null,
+      best ? h('p', { class: 'lead' }, `Hai risparmiato la quota più alta del tuo reddito da lavoro in “${best.name}”: ${pct(best.rate)}, cioè ${euro(best.workSavingsPerMonth)} al mese.`) : null,
+      h('p', { class: 'muted small' }, 'Risparmio e tasso guardano solo stipendi e compensi meno spese: aiuti di famiglia e rimborsi sono a parte, come gli investimenti una tantum.'),
       h('div', { class: 'phase-cards' }, ...stats.map((p) => h('div', { class: `phase-card ${p === best ? 'best' : ''}` },
         h('div', { class: 'phase-card-name' }, p.name),
         h('div', { class: 'muted small' }, `${p.months} mesi${p === best ? ' · la migliore' : ''}`),
-        h('div', { class: 'phase-card-big' }, euro(p.savingsPerMonth)),
-        h('div', { class: 'muted small' }, 'risparmio al mese'),
+        h('div', { class: 'phase-card-big' }, euro(p.workSavingsPerMonth)),
+        h('div', { class: 'muted small' }, 'risparmio dal lavoro al mese'),
         h('dl', { class: 'kv' },
           h('dt', {}, 'Tasso'), h('dd', {}, pct(p.rate)),
-          h('dt', {}, 'Entrate/mese'), h('dd', {}, euro(p.incomePerMonth)),
-          h('dt', {}, 'Uscite/mese'), h('dd', {}, euro(p.spendingPerMonth)),
-          h('dt', {}, 'Investito/mese'), h('dd', {}, euro(p.investedPerMonth))))))));
+          h('dt', {}, 'Stipendio/mese'), h('dd', {}, euro(p.salaryPerMonth)),
+          h('dt', {}, 'Spese/mese'), h('dd', {}, euro(p.spendingPerMonth)),
+          h('dt', {}, 'PAC/mese'), h('dd', {}, euro(p.recurringPerMonth)),
+          h('dt', {}, 'Investito una tantum'), h('dd', {}, euro(p.investedOneOff)),
+          h('dt', {}, 'Entrate straordinarie'), h('dd', {}, euro(p.extra))))))));
 
     const css = getComputedStyle(document.documentElement);
     main.append(chartCard('Tasso di risparmio per fase', null, null, (box) => hBarChart(box, {
       label: 'Tasso di risparmio per fase', color: css.getPropertyValue('--series-1').trim(),
       format: (v) => pct(v),
-      items: stats.filter((p) => p.rate != null).map((p) => ({ label: p.name, value: p.rate, detail: `${euro(p.savingsPerMonth)} al mese` })),
+      items: stats.filter((p) => p.rate != null).map((p) => ({ label: p.name, value: p.rate, detail: `${euro(p.workSavingsPerMonth)} al mese dal lavoro` })),
     })));
 
     const groupCard = h('section', { class: 'card' },
@@ -275,8 +332,8 @@ function renderInvest(main) {
   if (!state.txs.length) return emptyState(main);
   const { from, to } = periodRange();
   const inv = investStats(state.txs, from, to);
-  const s = summarize(state.txs, from, to);
-  const series = monthlySeries(state.txs, from, to);
+  const s = summarize(state.txs, from, to, { ignoreIncomplete: true });
+  const series = monthlySeries(state.txs, from, to, { ignoreIncomplete: true });
   const cands = investCandidates(state.txs);
   main.append(h('div', { class: 'filters' }, periodSelect()));
   main.append(h('p', { class: 'muted small' }, 'Tutto è ricavato dai movimenti del conto: vedi quanto hai versato e ritirato, non quanto valgono oggi gli investimenti.'));
@@ -287,9 +344,12 @@ function renderInvest(main) {
   const months = s.months || 1;
   const pac = inv.byCat['PAC e fondi'] || { out: 0, back: 0 };
   const bon = inv.byCat['Bonifici per investire'] || { out: 0, back: 0 };
+  const ap = activePlans();
   main.append(h('section', { class: 'tiles' },
+    statTile('PAC al mese', euro(ap.monthly), ap.list.length ? `${ap.list.length} piani attivi, rata tipica` : 'nessun piano attivo'),
+    statTile('Una tantum', euro(s.investedOneOff), 'sottoscrizioni e bonifici per investire nel periodo'),
     statTile('Versato netto', euro(inv.net), `${euro(inv.totalOut)} versati, ${euro(inv.totalBack)} rientrati`),
-    statTile('In media al mese', euro(inv.net / months), s.savings > 0 ? `${pct(inv.net / s.savings)} del risparmio` : `in ${s.months} mesi`),
+    statTile('Media investita al mese', euro(inv.net / months), `PAC e una tantum insieme, su ${s.months} mesi`),
     statTile('PAC e fondi Intesa', euro(pac.out - pac.back), 'causale di investimento sul conto'),
     statTile('Bonifici per investire', euro(bon.out - bon.back), 'verso broker o altri conti')));
 
@@ -623,10 +683,13 @@ async function importJson(file) {
     const fresh = data.transactions.filter((t) => t && t.id && t.date && typeof t.amount === 'number' && !existing.has(t.id));
     await db.putMany('tx', fresh);
     state.txs.push(...fresh);
-    const ruleIds = new Set(state.rules.map((r) => r.id));
-    const newRules = (data.rules || []).filter((r) => r.id && !ruleIds.has(r.id));
-    await db.putMany('rules', newRules);
-    state.rules.push(...newRules);
+    // Le regole con lo stesso id vengono aggiornate: così un file di regole corretto sostituisce la versione vecchia.
+    const incomingRules = (data.rules || []).filter((r) => r.id && r.pattern && r.category);
+    await db.putMany('rules', incomingRules);
+    const inIds = new Set(incomingRules.map((r) => r.id));
+    state.rules = [...state.rules.filter((r) => !inIds.has(r.id)), ...incomingRules]
+      .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+    const newRules = incomingRules;
     const phaseIds = new Set(state.phases.map((p) => p.id));
     const newPhases = (data.phases || []).filter((p) => p.id && !phaseIds.has(p.id));
     await db.putMany('phases', newPhases);
