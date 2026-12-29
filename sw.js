@@ -1,9 +1,10 @@
 // Service worker: tiene in cache i file dell'app così funziona anche offline.
 // I dati non passano di qui: stanno in IndexedDB.
-const VERSION = 'finanze-v7';
+const VERSION = 'finanze-v8';
+importScripts('./js/expected.js'); // globalThis.FinanzeExpected
 const FILES = [
   './', './index.html', './manifest.webmanifest', './css/app.css',
-  './js/app.js', './js/db.js', './js/intesa.js', './js/intesa-pdf.js', './js/drive.js', './js/categories.js', './js/stats.js', './js/charts.js', './js/portfolio.js', './js/docnames.js', './js/md5.js',
+  './js/app.js', './js/db.js', './js/intesa.js', './js/intesa-pdf.js', './js/drive.js', './js/categories.js', './js/stats.js', './js/charts.js', './js/portfolio.js', './js/docnames.js', './js/md5.js', './js/expected.js',
   './vendor/xlsx.full.min.js', './vendor/pdfjs/pdf.min.mjs', './vendor/pdfjs/pdf.worker.min.mjs', './icons/icon.svg', './icons/icon-192.png', './icons/icon-512.png', './icons/icon-maskable-512.png',
 ];
 
@@ -29,4 +30,54 @@ self.addEventListener('fetch', (e) => {
       })
       .catch(() => caches.match(e.request, { ignoreSearch: true }).then((r) => r || caches.match('./index.html'))),
   );
+});
+
+// Controllo in background (Chrome su Android, app installata): circa una volta al giorno guarda quali
+// estratti conto o rendiconti titoli dovrebbero essere usciti e avvisa una volta per documento.
+function readMeta(keys) {
+  return new Promise((resolve) => {
+    const req = indexedDB.open('finanze');
+    req.onupgradeneeded = () => req.transaction.abort(); // nessun archivio ancora: non crearne uno vuoto
+    req.onerror = () => resolve({});
+    req.onsuccess = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains('meta')) { resolve({}); return; }
+      const store = db.transaction('meta').objectStore('meta');
+      const out = {};
+      let left = keys.length;
+      for (const k of keys) {
+        const g = store.get(k);
+        g.onsuccess = () => { out[k] = g.result; if (--left === 0) resolve(out); };
+        g.onerror = () => { if (--left === 0) resolve(out); };
+      }
+    };
+  });
+}
+function writeMeta(key, value) {
+  return new Promise((resolve) => {
+    const req = indexedDB.open('finanze');
+    req.onupgradeneeded = () => req.transaction.abort();
+    req.onerror = () => resolve();
+    req.onsuccess = () => { const tx = req.result.transaction('meta', 'readwrite'); tx.objectStore('meta').put(value, key); tx.oncomplete = () => resolve(); tx.onerror = () => resolve(); };
+  });
+}
+async function checkDocuments() {
+  const meta = await readMeta(['statements', 'portfolio', 'notified']);
+  const notified = new Set(meta.notified || []);
+  const due = self.FinanzeExpected.expectedDocs(meta).filter((d) => d.status !== 'prossimo' && !notified.has(d.key));
+  for (const d of due) {
+    await self.registration.showNotification('Finanze: documento da scaricare', {
+      body: d.text, tag: d.key, icon: './icons/icon-192.png', badge: './icons/icon-192.png', data: { url: './#data' },
+    });
+    notified.add(d.key);
+  }
+  if (due.length) await writeMeta('notified', [...notified]);
+}
+self.addEventListener('periodicsync', (e) => { if (e.tag === 'documenti') e.waitUntil(checkDocuments()); });
+self.addEventListener('notificationclick', (e) => {
+  e.notification.close();
+  e.waitUntil(self.clients.matchAll({ type: 'window' }).then((list) => {
+    const open = list.find((c) => c.url.includes(self.registration.scope));
+    return open ? open.focus() : self.clients.openWindow(e.notification.data?.url || './');
+  }));
 });

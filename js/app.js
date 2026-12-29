@@ -4,6 +4,8 @@ import { parseIntesaPdf, openPdf, detectPdfType, INVEST_DOC_LABELS } from './int
 import { parseRendicontoTitoli, portfolioStats } from './portfolio.js';
 import { driveTarget, finalName } from './docnames.js';
 import { md5 } from './md5.js';
+import './expected.js'; // definisce globalThis.FinanzeExpected (condiviso col service worker)
+const expectedDocs = () => globalThis.FinanzeExpected.expectedDocs(state.meta);
 import { CATEGORIES, UNCATEGORIZED, DEFAULT_RULES, INVEST_CATEGORIES, KIND_LABELS, categorize, categoryKind, matchesRule, addCustomCategories, removeCustomCategory, customCategories } from './categories.js';
 import * as drive from './drive.js';
 import { summarize, monthlySeries, phaseStats, dataBounds, GROUPS, monthKey, monthRange, investStats, investCandidates, salaryStats, completeUntil } from './stats.js';
@@ -59,6 +61,7 @@ async function load() {
     statements: await db.getMeta('statements', {}),
     drive: await db.getMeta('drive', { clientId: '', folder: '', files: {}, lastSync: null }),
     portfolio: await db.getMeta('portfolio', {}),
+    notify: await db.getMeta('notify', {}),
   };
 }
 
@@ -150,6 +153,9 @@ function renderOverview(main) {
   const dcfg = state.meta.drive;
   if (dcfg.clientId && dcfg.folder && (!dcfg.lastSync || Date.now() - Date.parse(dcfg.lastSync) > 7 * 86400000)) {
     main.append(h('button', { class: 'banner', onclick: async () => { go('data'); await syncDrive(); } }, 'Controlla se ci sono estratti conto nuovi su Drive', h('span', { 'aria-hidden': 'true' }, ' ↻')));
+  }
+  for (const d of expectedDocs().filter((x) => x.status !== 'prossimo')) {
+    main.append(h('button', { class: 'banner', onclick: () => go('data') }, d.text, h('span', { 'aria-hidden': 'true' }, ' →')));
   }
   if (s.uncategorized) {
     main.append(h('button', { class: 'banner', onclick: () => { state.filter = { q: '', category: '', only: 'uncat' }; go('list'); } },
@@ -634,6 +640,7 @@ function renderImport(main) {
       h('p', { class: 'muted' }, 'Scegli uno o più estratti conto e rendiconti titoli, anche tutti insieme: la PWA riconosce il tipo di documento e salta quelli già importati. Ogni estratto viene controllato con il saldo iniziale e finale, ogni rendiconto con il suo controvalore totale. Le conferme dei PAC e gli altri documenti degli investimenti vengono riconosciuti e saltati: i loro dati sono già nei rendiconti.'),
       h('button', { class: 'btn primary', onclick: () => filePdf.click() }, 'Importa PDF'), filePdf,
       h('div', { id: 'import-report' })),
+    expectedCard(),
     driveCard(),
     h('section', { class: 'card' },
       h('h2', {}, 'Excel della lista movimenti (facoltativo)'),
@@ -659,6 +666,47 @@ function renderImport(main) {
         h('tbody', {}, ...state.meta.imports.slice(-10).reverse().map((i) => h('tr', {},
           h('td', {}, fmtDate(i.at.slice(0, 10))), h('td', { class: 'wrap' }, i.file), h('td', { class: 'num' }, String(i.added)), h('td', { class: 'num' }, String(i.duplicates))))))
         : null));
+}
+
+// Prossimi estratti conto e rendiconti titoli, e notifiche sul telefono quando escono.
+function expectedCard() {
+  const list = expectedDocs();
+  if (!list.length) return null;
+  const nt = state.meta.notify || {};
+  const status = h('p', { class: 'muted small' }, notifyStatusText(nt));
+  return h('section', { class: 'card' },
+    h('h2', {}, 'Prossimi documenti'),
+    h('ul', {}, ...list.map((d) => h('li', { class: d.status === 'prossimo' ? '' : 'warn' }, d.text))),
+    h('p', { class: 'muted small' }, 'Il conto e il dossier hanno un documento a trimestre: la PWA sa quale aspettarsi dopo l\'ultimo che hai importato. Conferme dei PAC, valutazioni e rendiconto costi non servono ai calcoli e non vengono controllati.'),
+    'Notification' in window ? h('div', { class: 'btn-row' },
+      h('button', { class: 'btn', onclick: async () => { await enableNotifications(); status.textContent = notifyStatusText(state.meta.notify); } },
+        nt.enabled ? 'Ricontrolla le notifiche' : 'Avvisami con una notifica')) : null,
+    status);
+}
+
+function notifyStatusText(nt = {}) {
+  if (!('Notification' in window)) return 'Questo browser non supporta le notifiche: gli avvisi compaiono nella Panoramica quando apri l\'app.';
+  if (Notification.permission === 'denied') return 'Notifiche bloccate: riattivale dalle impostazioni del sito nel browser.';
+  if (!nt.enabled) return 'Gli avvisi compaiono comunque nella Panoramica quando apri l\'app.';
+  return nt.periodic
+    ? 'Notifiche attive: il telefono controlla circa una volta al giorno, anche ad app chiusa, e ti avvisa quando un documento dovrebbe essere uscito.'
+    : 'Notifiche consentite, ma il controllo in background non è disponibile: installa l\'app sulla schermata Home (Chrome) e riprova. Intanto gli avvisi compaiono quando la apri.';
+}
+
+async function enableNotifications() {
+  const perm = await Notification.requestPermission();
+  let periodic = false;
+  if (perm === 'granted') {
+    try {
+      const reg = await navigator.serviceWorker.ready;
+      if ('periodicSync' in reg) {
+        const p = await navigator.permissions.query({ name: 'periodic-background-sync' });
+        if (p.state === 'granted') { await reg.periodicSync.register('documenti', { minInterval: 24 * 3600 * 1000 }); periodic = true; }
+      }
+    } catch { /* il browser non lo supporta */ }
+  }
+  state.meta.notify = { enabled: perm === 'granted', periodic };
+  await db.setMeta('notify', state.meta.notify);
 }
 
 function driveCard() {
@@ -1096,6 +1144,8 @@ async function init() {
   window.addEventListener('resize', () => { clearTimeout(rt); rt = setTimeout(() => { if (['overview', 'phases', 'invest'].includes(state.view)) render(); }, 200); });
   window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', render);
   if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
+  // Dopo l'installazione sulla schermata Home il controllo in background può diventare disponibile: riprova in silenzio.
+  if (state.meta.notify?.enabled && !state.meta.notify.periodic && 'Notification' in window && Notification.permission === 'granted') enableNotifications().catch(() => {});
 }
 
 init();
