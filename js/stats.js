@@ -116,6 +116,8 @@ export function summarize(txs, from, to, opts = {}) {
     count: sel.length, months, uncategorized,
     work, extra, income, salary, salaryMonths: salaryMonths.size,
     salaryPerMonth: salaryMonths.size ? salary / salaryMonths.size : 0,
+    // Retribuzione: stipendi con tredicesime e quattordicesime, compensi e rimborsi 730, spalmati sui mesi con stipendio.
+    retributionPerMonth: salaryMonths.size ? work / salaryMonths.size : 0,
     spending,
     // Risparmio dal lavoro: quello che resta dello stipendio dopo le spese. Il tasso si calcola su questo,
     // così regali e aiuti di famiglia non gonfiano la percentuale.
@@ -179,8 +181,11 @@ export function salaryStats(txs, threshold = 0.008) {
     const month = monthKey(effDate(t));
     const emp = employerOf(t);
     const k = `${emp}|${month}`;
-    const r = map.get(k) || { employer: emp, month, total: 0 };
+    const r = map.get(k) || { employer: emp, month, total: 0, extra: '' };
     r.total += t.amount;
+    const txt = normText(`${t.op} ${t.details}`);
+    if (/TREDICESIMA|13MA|13\^/.test(txt)) r.extra = 'tredicesima';
+    if (/QUATTORDICESIMA|14MA|14\^/.test(txt)) r.extra = 'quattordicesima';
     map.set(k, r);
   }
   const rows = [...map.values()].sort((a, b) => (a.month < b.month ? -1 : 1));
@@ -201,7 +206,9 @@ export function salaryStats(txs, threshold = 0.008) {
     for (let i = i0 + 1; i < vals.length; i++) {
       if (rel(vals[i], level) <= threshold) continue;
       const next = vals[i + 1];
-      if (next != null && rel(next, level) <= threshold) {
+      if (list[i].extra) {
+        events.push({ month: list[i].month, employer, type: `mese con ${list[i].extra}`, from: level, to: vals[i] });
+      } else if (next != null && rel(next, level) <= threshold) {
         events.push({ month: list[i].month, employer, type: 'una tantum', from: level, to: vals[i] });
       } else if (next != null && rel(next, vals[i]) <= threshold) {
         events.push({ month: list[i].month, employer, type: vals[i] > level ? 'aumento' : 'riduzione', from: vals[i - 1], to: vals[i] });

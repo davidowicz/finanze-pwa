@@ -1,7 +1,8 @@
 import * as db from './db.js';
 import { parseIntesaWorkbook, suggestKeyword, normText } from './intesa.js';
 import { parseIntesaPdf } from './intesa-pdf.js';
-import { CATEGORIES, UNCATEGORIZED, DEFAULT_RULES, INVEST_CATEGORIES, categorize, categoryKind, matchesRule } from './categories.js';
+import { CATEGORIES, UNCATEGORIZED, DEFAULT_RULES, INVEST_CATEGORIES, KIND_LABELS, categorize, categoryKind, matchesRule, addCustomCategories, removeCustomCategory, customCategories } from './categories.js';
+import * as drive from './drive.js';
 import { summarize, monthlySeries, phaseStats, dataBounds, GROUPS, monthKey, monthRange, investStats, investCandidates, salaryStats, completeUntil } from './stats.js';
 import { lineChart, hBarChart, euro, monthLabel } from './charts.js';
 
@@ -45,6 +46,7 @@ function toast(msg) {
 
 // ---------- Dati ----------
 async function load() {
+  addCustomCategories(await db.getMeta('customCategories', []));
   [state.txs, state.rules, state.phases] = await Promise.all([db.getAll('tx'), db.getAll('rules'), db.getAll('phases')]);
   state.rules.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
   state.meta = {
@@ -52,6 +54,7 @@ async function load() {
     lastBackup: await db.getMeta('lastBackup', null),
     historyCutoff: await db.getMeta('historyCutoff', null),
     statements: await db.getMeta('statements', {}),
+    drive: await db.getMeta('drive', { clientId: '', folder: '', files: {}, lastSync: null }),
   };
 }
 
@@ -140,6 +143,10 @@ function renderOverview(main) {
   const s = summarize(state.txs, from, to);
   const series = monthlySeries(state.txs, from, to);
   main.append(h('div', { class: 'filters' }, periodSelect()));
+  const dcfg = state.meta.drive;
+  if (dcfg.clientId && dcfg.folder && (!dcfg.lastSync || Date.now() - Date.parse(dcfg.lastSync) > 7 * 86400000)) {
+    main.append(h('button', { class: 'banner', onclick: async () => { go('data'); await syncDrive(); } }, 'Controlla se ci sono estratti conto nuovi su Drive', h('span', { 'aria-hidden': 'true' }, ' ↻')));
+  }
   if (s.uncategorized) {
     main.append(h('button', { class: 'banner', onclick: () => { state.filter = { q: '', category: '', only: 'uncat' }; go('list'); } },
       `${s.uncategorized} movimenti da categorizzare in questo periodo`, h('span', { 'aria-hidden': 'true' }, ' →')));
@@ -148,7 +155,7 @@ function renderOverview(main) {
   const pac = activePlans();
   const inc = completeUntil(state.txs);
   main.append(h('section', { class: 'tiles' },
-    statTile('Stipendio netto al mese', euro(s.salaryPerMonth), s.salaryMonths ? `media dei ${s.salaryMonths} mesi con stipendio` : 'nessuno stipendio nel periodo'),
+    statTile('Retribuzione netta al mese', euro(s.retributionPerMonth), s.salaryMonths ? `stipendi con 13ª e 14ª, compensi e 730, sui ${s.salaryMonths} mesi con stipendio` : 'nessuno stipendio nel periodo'),
     statTile('Spese al mese', euro(s.spending / months), 'investimenti esclusi'),
     statTile('Risparmio dal lavoro al mese', euro(s.workSavings / months), 'stipendi e compensi meno spese'),
     statTile('Tasso di risparmio', pct(s.rate), 'sul reddito da lavoro'),
@@ -248,7 +255,7 @@ function renderPhases(main) {
         h('div', { class: 'muted small' }, 'risparmio dal lavoro al mese'),
         h('dl', { class: 'kv' },
           h('dt', {}, 'Tasso'), h('dd', {}, pct(p.rate)),
-          h('dt', {}, 'Stipendio/mese'), h('dd', {}, euro(p.salaryPerMonth)),
+          h('dt', {}, 'Retribuzione/mese'), h('dd', {}, euro(p.retributionPerMonth)),
           h('dt', {}, 'Spese/mese'), h('dd', {}, euro(p.spendingPerMonth)),
           h('dt', {}, 'PAC/mese'), h('dd', {}, euro(p.recurringPerMonth)),
           h('dt', {}, 'Investito una tantum'), h('dd', {}, euro(p.investedOneOff)),
@@ -441,11 +448,42 @@ function renderList(main) {
   drawItems();
 }
 
+function categorySelect(withEmpty = true, withNew = true) {
+  return h('select', { class: 'select' }, withEmpty ? h('option', { value: '' }, UNCATEGORIZED) : null,
+    ...Object.keys(KIND_LABELS).map((k) => h('optgroup', { label: KIND_LABELS[k] },
+      ...CATEGORIES.filter((c) => c.kind === k).map((c) => h('option', { value: c.name }, c.name)))),
+    withNew ? h('option', { value: '__new__' }, '+ Nuova categoria…') : null);
+}
+
+// Form per una categoria nuova: nome, tipo e, per le entrate, se è reddito da lavoro.
+function newCategoryFields(defaultKind = 'spesa') {
+  const name = h('input', { class: 'input', placeholder: 'es. Fisioterapia' });
+  const kind = h('select', { class: 'select' }, ...Object.entries(KIND_LABELS).map(([k, l]) => h('option', { value: k }, l)));
+  kind.value = defaultKind;
+  const work = h('input', { type: 'checkbox' });
+  const workLabel = h('label', { class: 'check' }, work, 'È reddito da lavoro (conta nel tasso di risparmio)');
+  const sync = () => { workLabel.hidden = kind.value !== 'entrata'; };
+  kind.addEventListener('change', sync); sync();
+  const box = h('div', { class: 'form subform' }, h('label', {}, 'Nome della nuova categoria', name), h('label', {}, 'Tipo', kind), workLabel);
+  return {
+    box,
+    async create() {
+      const n = name.value.trim();
+      if (!n) { toast('Scrivi il nome della categoria.'); return null; }
+      if (CATEGORIES.some((c) => c.name.toLowerCase() === n.toLowerCase())) return CATEGORIES.find((c) => c.name.toLowerCase() === n.toLowerCase()).name;
+      addCustomCategories([{ name: n, kind: kind.value, incomeType: work.checked ? 'lavoro' : 'straordinaria' }]);
+      await db.setMeta('customCategories', customCategories());
+      return n;
+    },
+  };
+}
+
 function txDialog(t, preset) {
-  const cat = h('select', { class: 'select' }, h('option', { value: '' }, UNCATEGORIZED),
-    ...['spesa', 'entrata', 'investimento', 'escluso'].map((k) => h('optgroup', { label: { spesa: 'Uscite', entrata: 'Entrate', investimento: 'Investimenti (risparmio)', escluso: 'Non contano' }[k] },
-      ...CATEGORIES.filter((c) => c.kind === k).map((c) => h('option', { value: c.name }, c.name)))));
+  const cat = categorySelect();
   cat.value = preset || t.category || '';
+  const nc = newCategoryFields(t.amount > 0 ? 'entrata' : 'spesa');
+  nc.box.hidden = true;
+  cat.addEventListener('change', () => { nc.box.hidden = cat.value !== '__new__'; });
   const note = h('input', { class: 'input', value: t.note || '', placeholder: 'Nota (facoltativa)' });
   const kw = suggestKeyword(t);
   const makeRule = h('input', { type: 'checkbox', checked: !!kw });
@@ -469,18 +507,21 @@ function txDialog(t, preset) {
       t.bankCategory ? h('div', { class: 'muted small' }, `Categoria Intesa: ${t.bankCategory}`) : null,
       h('div', { class: 'muted small' }, `Assegnata da: ${src}`)),
     h('label', {}, 'Categoria', cat),
+    nc.box,
     h('label', { class: 'check' }, makeRule, 'Crea una regola per i movimenti simili'),
     h('label', {}, 'Il testo contiene', pattern),
     preview,
     h('label', {}, 'Nota', note)),
   async () => {
-    const newCat = cat.value || null;
+    let newCat = cat.value || null;
+    if (newCat === '__new__') { newCat = await nc.create(); if (!newCat) return false; }
     t.note = note.value.trim() || undefined;
     if (makeRule.checked && pattern.value.trim() && newCat) {
       const rule = { id: uid(), pattern: pattern.value.trim(), category: newCat, createdAt: new Date().toISOString() };
       await db.putMany('rules', [rule]);
       state.rules.unshift(rule);
-      t.category = newCat; t.categorySource = 'rule';
+      // Il movimento da cui nasce la regola tiene la scelta anche se il testo della regola non lo copre.
+      t.category = newCat; t.categorySource = 'manual';
       await db.putMany('tx', [t]);
       const n = await recategorizeAll();
       toast(`Regola creata: ${n} movimenti aggiornati.`);
@@ -511,6 +552,7 @@ function renderImport(main) {
       h('p', { class: 'muted' }, 'Scegli uno o più estratti conto Intesa, anche tutta la cartella su Google Drive: quelli già importati vengono saltati. Ogni estratto viene controllato con il saldo iniziale e finale.'),
       h('button', { class: 'btn primary', onclick: () => filePdf.click() }, 'Importa estratti conto PDF'), filePdf,
       h('div', { id: 'import-report' })),
+    driveCard(),
     h('section', { class: 'card' },
       h('h2', {}, 'Excel della lista movimenti (facoltativo)'),
       h('p', { class: 'muted' }, 'Serve solo per vedere i mesi non ancora coperti da un estratto conto. Quando poi importi l\'estratto conto dello stesso periodo, i movimenti già arrivati dall\'Excel vengono riconosciuti e non raddoppiano.'),
@@ -533,6 +575,51 @@ function renderImport(main) {
         h('tbody', {}, ...state.meta.imports.slice(-10).reverse().map((i) => h('tr', {},
           h('td', {}, fmtDate(i.at.slice(0, 10))), h('td', { class: 'wrap' }, i.file), h('td', { class: 'num' }, String(i.added)), h('td', { class: 'num' }, String(i.duplicates))))))
         : null));
+}
+
+function driveCard() {
+  const cfg = state.meta.drive;
+  const clientId = h('input', { class: 'input', value: cfg.clientId, placeholder: 'ID client OAuth, …apps.googleusercontent.com' });
+  const folder = h('input', { class: 'input', value: cfg.folder, placeholder: 'Link della cartella Drive con gli estratti conto' });
+  const status = h('p', { class: 'muted small' }, cfg.lastSync ? `Ultima sincronizzazione: ${fmtDate(cfg.lastSync.slice(0, 10))}, ${Object.keys(cfg.files || {}).length} file letti.` : 'Mai sincronizzato.');
+  const save = async () => {
+    cfg.clientId = clientId.value.trim(); cfg.folder = folder.value.trim();
+    await db.setMeta('drive', cfg);
+  };
+  return h('section', { class: 'card' },
+    h('h2', {}, 'Cartella Google Drive'),
+    h('p', { class: 'muted' }, 'Una volta configurata, un tocco su Sincronizza legge la cartella e importa solo i PDF nuovi o cambiati. Configurazione nel README, sezione “Google Drive”.'),
+    h('div', { class: 'form' }, h('label', {}, 'ID client OAuth', clientId), h('label', {}, 'Cartella', folder)),
+    h('div', { class: 'btn-row' },
+      h('button', { class: 'btn primary', onclick: async () => { await save(); await syncDrive(); } }, 'Sincronizza'),
+      h('button', { class: 'btn', onclick: async () => { await save(); toast('Impostazioni salvate.'); } }, 'Salva')),
+    status);
+}
+
+async function syncDrive() {
+  const cfg = state.meta.drive;
+  const report = $('#import-report');
+  const fid = drive.folderIdFrom(cfg.folder);
+  if (!cfg.clientId || !fid) { toast('Inserisci ID client e link della cartella.'); return; }
+  try {
+    const tokenValue = await drive.authorize(cfg.clientId);
+    const files = await drive.listPdfs(fid, tokenValue);
+    cfg.files = cfg.files || {};
+    const todo = files.filter((f) => cfg.files[f.id] !== (f.md5Checksum || f.modifiedTime));
+    if (!todo.length) {
+      cfg.lastSync = new Date().toISOString(); await db.setMeta('drive', cfg);
+      toast(`Drive: ${files.length} PDF nella cartella, niente di nuovo.`); render(); return;
+    }
+    report?.replaceChildren(h('div', { class: 'report' }, `Scarico ${todo.length} PDF da Drive…`));
+    const items = [];
+    for (const f of todo) items.push({ name: f.name, data: await drive.downloadFile(f.id, tokenValue), _id: f.id, _v: f.md5Checksum || f.modifiedTime });
+    await importPdfs(items);
+    for (const it of items) cfg.files[it._id] = it._v;
+    cfg.lastSync = new Date().toISOString();
+    await db.setMeta('drive', cfg);
+  } catch (err) {
+    toast(`Drive: ${err.message || err}`);
+  }
 }
 
 function statementsSummary() {
@@ -614,15 +701,14 @@ function loadPdfjs() {
 }
 
 async function importPdfs(files) {
-  const report = $('#import-report');
-  report.replaceChildren(h('div', { class: 'report' }, `Leggo ${files.length} file…`));
+  $('#import-report')?.replaceChildren(h('div', { class: 'report' }, `Leggo ${files.length} file…`));
   const lib = await loadPdfjs();
   state.meta.statements = state.meta.statements || {};
   const rows = [];
   let added = 0, dupTot = 0, crossTot = 0, uncat = 0;
   for (const f of files.sort((a, b) => a.name.localeCompare(b.name))) {
     try {
-      const r = await parseIntesaPdf(new Uint8Array(await f.arrayBuffer()), lib);
+      const r = await parseIntesaPdf(f.data || new Uint8Array(await f.arrayBuffer()), lib);
       const label = `${fmtDate(r.startDate)} – ${fmtDate(r.endDate)}`;
       if (!r.balanced) {
         rows.push({ file: f.name, label, key: r.endDate, text: `non importato: la somma dei movimenti (${euro(r.sum, 2)}) non torna con i saldi. Mandalo a Claude per controllare il formato.`, bad: true });
@@ -642,6 +728,7 @@ async function importPdfs(files) {
   await db.setMeta('imports', state.meta.imports);
   render();
   const gaps = statementsSummary().gaps;
+  if (!$('#import-report')) { toast(`${added} movimenti nuovi da ${files.length} PDF.`); return; }
   $('#import-report').replaceChildren(h('div', { class: `report ${rows.some((r) => r.bad) ? 'error' : ''}` },
     h('strong', {}, `${added} movimenti nuovi da ${files.length} file`),
     h('ul', {}, ...rows.map((r) => h('li', { class: r.bad ? 'warn' : '' }, `${r.label || r.file}: ${r.text}`))),
@@ -694,6 +781,7 @@ async function importJson(file) {
     const newPhases = (data.phases || []).filter((p) => p.id && !phaseIds.has(p.id));
     await db.putMany('phases', newPhases);
     state.phases.push(...newPhases);
+    if (data.meta?.customCategories) { addCustomCategories(data.meta.customCategories); await db.setMeta('customCategories', customCategories()); }
     if (data.meta?.historyCutoff) { state.meta.historyCutoff = data.meta.historyCutoff; await db.setMeta('historyCutoff', data.meta.historyCutoff); }
     await recategorizeAll();
     state.meta.imports.push({ at: new Date().toISOString(), file: file.name, added: fresh.length, duplicates: data.transactions.length - fresh.length });
@@ -709,7 +797,7 @@ async function exportBackup() {
   const data = {
     app: APP_ID, version: 1, exportedAt: new Date().toISOString(),
     transactions: state.txs, rules: state.rules, phases: state.phases,
-    meta: { historyCutoff: state.meta.historyCutoff },
+    meta: { historyCutoff: state.meta.historyCutoff, customCategories: customCategories() },
   };
   const name = `finanze-backup-${new Date().toISOString().slice(0, 10)}.json`;
   const file = new File([JSON.stringify(data)], name, { type: 'application/json' });
@@ -730,7 +818,22 @@ async function exportBackup() {
 
 function renderRules(main) {
   const pattern = h('input', { class: 'input', placeholder: 'Il testo contiene, es. ESSELUNGA o il nome di chi ti rimborsa' });
-  const cat = h('select', { class: 'select' }, ...CATEGORIES.map((c) => h('option', { value: c.name }, c.name)));
+  const cat = categorySelect(false, false);
+  const nc = newCategoryFields();
+  const used = new Map();
+  for (const t of state.txs) if (t.category) used.set(t.category, (used.get(t.category) || 0) + 1);
+  main.append(h('section', { class: 'card' },
+    h('h2', {}, 'Le tue categorie'),
+    h('p', { class: 'muted' }, 'Si aggiungono a quelle predefinite. Puoi crearle anche dalla scheda di un movimento, scegliendo “+ Nuova categoria…”.'),
+    customCategories().length ? h('div', { class: 'rule-list' }, ...customCategories().map((c) => h('div', { class: 'rule' },
+      h('span', {}, c.name), h('span', { class: 'muted small' }, KIND_LABELS[c.kind] + (c.kind === 'entrata' && c.incomeType === 'lavoro' ? ', lavoro' : '')),
+      h('span', { class: 'muted small' }, `${used.get(c.name) || 0} movimenti`),
+      h('button', { class: 'btn small ghost', onclick: async () => {
+        if (used.get(c.name)) return toast('Prima sposta i suoi movimenti in un\'altra categoria.');
+        removeCustomCategory(c.name); await db.setMeta('customCategories', customCategories()); render();
+      } }, 'Elimina')))) : h('p', { class: 'muted' }, 'Nessuna categoria personale.'),
+    nc.box,
+    h('button', { class: 'btn', onclick: async () => { const n = await nc.create(); if (n) { toast(`Categoria “${n}” creata.`); render(); } } }, 'Crea categoria')));
   main.append(
     h('section', { class: 'card' },
       h('h2', {}, 'Le tue regole'),

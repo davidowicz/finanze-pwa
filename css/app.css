@@ -239,3 +239,5 @@ dialog::backdrop { background: rgba(0,0,0,.4); }
 .events { list-style: none; margin: 6px 0 0; padding: 0; }
 .events li { padding: 8px 0; border-bottom: 1px solid var(--grid); }
 .events li.ev-main strong { color: var(--accent); }
+
+.subform { border-left: 3px solid var(--accent); padding-left: 10px; }

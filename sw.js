@@ -1,9 +1,9 @@
 // Service worker: tiene in cache i file dell'app così funziona anche offline.
 // I dati non passano di qui: stanno in IndexedDB.
-const VERSION = 'finanze-v3';
+const VERSION = 'finanze-v4';
 const FILES = [
   './', './index.html', './manifest.webmanifest', './css/app.css',
-  './js/app.js', './js/db.js', './js/intesa.js', './js/intesa-pdf.js', './js/categories.js', './js/stats.js', './js/charts.js',
+  './js/app.js', './js/db.js', './js/intesa.js', './js/intesa-pdf.js', './js/drive.js', './js/categories.js', './js/stats.js', './js/charts.js',
   './vendor/xlsx.full.min.js', './vendor/pdfjs/pdf.min.mjs', './vendor/pdfjs/pdf.worker.min.mjs', './icons/icon.svg', './icons/icon-192.png', './icons/icon-512.png', './icons/icon-maskable-512.png',
 ];
 

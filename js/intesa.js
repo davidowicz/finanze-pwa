@@ -166,19 +166,32 @@ export function parseIntesaWorkbook(data, XLSX) {
   throw new Error(lastError);
 }
 
-// Suggerisce una parola chiave per creare una regola dal movimento (nome esercente).
-const GENERIC_OPS = /^(PAGAMENTO|PAGAMENTI|BONIFICO|ADDEBITO|ACCREDITO|PRELIEVO|POS|GIROCONTO|DISPOSIZIONE|ACQUISTO|OPERAZIONE|SDD|RID|COMMISSIONI|CANONE)\b/;
+// Suggerisce una parola chiave per creare una regola dal movimento: il nome dell'esercente o della controparte.
+const GENERIC_OPS = /^(PAGAMENTO|PAGAMENTI|BONIFICO|ADDEBITO|ACCREDITO|PRELIEVO|POS|GIROCONTO|DISPOSIZIONE|ACQUISTO|OPERAZIONE|SDD|RID|COMMISSIONI|CANONE|INVESTIMENTO|SOTTOSCRIZIONE|STORNO|TRASFERIMENTO)\b/;
+const STOP = new Set(['PAGAMENTO', 'EFFETTUATO', 'TRAMITE', 'SU', 'POS', 'PRESSO', 'ACQUISTO', 'DEL', 'ALLE', 'ORE', 'MEDIANTE', 'LA', 'CARTA', 'XXXX', 'COD', 'CONTACTLESS', 'DI', 'IL', 'A', 'IN', 'DA', 'N', 'ADDEBITO', 'SDD', 'FAVORE', 'BONIFICO', 'ISTANTANEO', 'DISPOSTO', 'RICEVUTO', 'VS', 'ORDINE', 'MITT', 'NOME', 'MANDATO', 'VIA', 'VIALE', 'PIAZZA', 'SRL', 'SPA', 'SNC', 'SAS', 'DATA', 'VERSO', 'IDENTIFIC.UNIVOCO', 'IDENTIFIC', 'UNIVOCO', 'TRANSAZIONE']);
+
+function words(s) {
+  return normText(s).replace(/[^A-Z0-9&'.*_ -]/g, ' ').split(/\s+/)
+    .map((w) => w.replace(/^[.*_-]+|[.*_:-]+$/g, ''))
+    .filter((w) => w.length > 1 && !STOP.has(w) && !/\d{3,}/.test(w) && !/^[\d.,:/-]+$/.test(w) && !/X{3,}/.test(w));
+}
+
 export function suggestKeyword(t) {
-  const clean = (s) => normText(s)
-    .replace(/CARTA N\.?\s*\S+/g, ' ')
-    .replace(/\b\d{1,2}[\/.]\d{1,2}([\/.]\d{2,4})?\b/g, ' ')
-    .replace(/\b\d{1,2}[:.]\d{2}\b/g, ' ')
-    .replace(/\b(PAGAMENTO|EFFETTUATO|TRAMITE|SU|POS|PRESSO|ACQUISTO|DEL|ORE|COD\.?|CARTA|CONTACTLESS|DI|IL|A|IN|DA|N\.?|ADDEBITO|SDD|A FAVORE|FAVORE|BONIFICO|ISTANTANEO|DISPOSTO|RICEVUTO|DA|VS|ORDINE)\b/g, ' ')
-    .replace(/[^A-Z0-9&'. ]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
+  const d = normText(t.details);
+  const pick = (s, n = 2) => words(s).slice(0, n).join(' ');
+  let m = normText(t.op).match(/PAGAMENTO SU POS (.+)/);
+  if (m && pick(m[1])) return pick(m[1]);
+  m = d.match(/ PRESSO (.+?)(?:\s{2,}| - |$)/);
+  if (m && pick(m[1])) return pick(m[1]);
+  m = d.match(/ MITT\.?:?\s*(.+?) COD/);
+  if (m && pick(m[1])) return pick(m[1]);
+  m = d.match(/ NOME:?\s*(.+?) MANDATO/);
+  if (m && pick(m[1])) return pick(m[1]);
+  m = d.match(/^\s*(.+?)\d{2}\/\d{2}-/);
+  if (m && pick(m[1])) return pick(m[1]);
   const op = normText(t.op).trim();
-  const source = op && !GENERIC_OPS.test(op) ? clean(t.op) : clean(t.details);
-  const words = source.split(' ').filter((w) => w.length > 1 && !/^\d+$/.test(w));
-  return words.slice(0, 2).join(' ');
+  if (op && !GENERIC_OPS.test(op) && pick(t.op)) return pick(t.op);
+  m = d.match(/^\s*([A-Z' .]+?)\s+\d/);
+  if (m && pick(m[1], 3)) return pick(m[1], 3);
+  return pick(t.details);
 }

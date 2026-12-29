@@ -16,6 +16,7 @@ I movimenti restano nel dispositivo (IndexedDB); il repository contiene solo il 
 | `js/stats.js` | Totali, serie mensili, statistiche per fase, investimenti e piani di accumulo |
 | `js/charts.js` | Grafici SVG scritti a mano |
 | `js/db.js` | Archivio IndexedDB |
+| `js/drive.js` | Lettura della cartella Google Drive (facoltativa) |
 | `sw.js`, `manifest.webmanifest`, `icons/` | Installazione come app e funzionamento offline |
 | `vendor/xlsx.full.min.js` | SheetJS 0.18.5 per leggere i file Excel |
 | `vendor/pdfjs/` | pdf.js 6.5 (Mozilla, licenza Apache 2.0) per leggere i PDF |
@@ -59,6 +60,18 @@ Apri l'indirizzo in Chrome → menu ⋮ → "Aggiungi a schermata Home" (o "Inst
 - **Investimenti ricorrenti e una tantum:** i PAC (stessa causale ripetuta almeno tre volte) sono "PAC al mese"; sottoscrizioni singole e bonifici per investire sono "una tantum".
 - **Fasi:** inserisci nome, inizio e fine di ogni fase nella scheda Fasi; la fase in corso può restare senza fine. Le medie dividono per i mesi che hanno movimenti, quindi un estratto mancante non le abbassa.
 - **Backup:** Importa → "Esporta backup", poi salva il file su Drive. I dati vivono solo nel browser che li ha importati: senza backup, cancellare i dati di Chrome li cancella. Per vedere gli stessi dati sul PC, importa lì lo stesso backup.
+
+## Google Drive (facoltativo)
+
+Con questa configurazione la PWA legge da sola la cartella Drive degli estratti conto: un tocco su "Sincronizza" (Dati → Cartella Google Drive) importa i PDF nuovi o cambiati. Una PWA non può guardare la cartella da chiusa: il controllo avviene quando la apri e tocchi Sincronizza; dopo 7 giorni dall'ultimo controllo la Panoramica te lo ricorda.
+
+1. Vai su https://console.cloud.google.com e crea un progetto, per esempio "Finanze PWA".
+2. API e servizi → Libreria → cerca "Google Drive API" → Abilita.
+3. Google Auth Platform (schermata di consenso OAuth): pubblico "Esterno", stato "Testing", aggiungi il tuo account Gmail tra gli utenti di test. Come scope aggiungi `https://www.googleapis.com/auth/drive.readonly`.
+4. Credenziali → Crea credenziali → ID client OAuth → tipo "Applicazione web". In "Origini JavaScript autorizzate" metti `https://davidowicz.github.io` e, per le prove sul PC, `http://localhost:8000`.
+5. Copia l'ID client (finisce con `.apps.googleusercontent.com`) nella PWA, incolla il link della cartella Drive e tocca Sincronizza.
+
+Cose da sapere: Google mostra l'avviso "app non verificata" (Avanzate → Vai a Finanze PWA), perché l'app legge Drive in sola lettura e non è pubblicata. Con il progetto in stato Testing l'autorizzazione scade ogni 7 giorni e va ridata con un tocco. L'accesso dura un'ora per volta e resta solo nel browser.
 
 ## Modificare il codice
 

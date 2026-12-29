@@ -25,6 +25,7 @@ export const CATEGORIES = [
   { name: 'Rimborsi tra noi', kind: 'spesa', group: 'Altro' },
   { name: 'Altre spese', kind: 'spesa', group: 'Altro' },
   { name: 'Stipendio', kind: 'entrata', group: 'Entrate', incomeType: 'lavoro' },
+  { name: 'Rimborso 730', kind: 'entrata', group: 'Entrate', incomeType: 'lavoro' },
   { name: 'Rimborsi e bonus', kind: 'entrata', group: 'Entrate', incomeType: 'straordinaria' },
   { name: 'Cedole e dividendi', kind: 'entrata', group: 'Entrate', incomeType: 'straordinaria' },
   { name: 'Aiuti dalla famiglia', kind: 'entrata', group: 'Entrate', incomeType: 'straordinaria' },
@@ -36,6 +37,21 @@ export const CATEGORIES = [
 ];
 
 export const UNCATEGORIZED = 'Da categorizzare';
+
+// Categorie create da te (salvate nel dispositivo e nel backup): si aggiungono a quelle sopra.
+export const KIND_LABELS = { spesa: 'Uscite', entrata: 'Entrate', investimento: 'Investimenti (risparmio)', escluso: 'Non contano' };
+export function addCustomCategories(list) {
+  for (const c of list || []) {
+    if (!c || !c.name || CATEGORIES.some((x) => x.name === c.name)) continue;
+    CATEGORIES.push({ name: c.name, kind: c.kind || 'spesa', group: c.group || (c.kind === 'entrata' ? 'Entrate' : 'Altro'),
+      incomeType: c.kind === 'entrata' ? (c.incomeType || 'straordinaria') : undefined, custom: true });
+  }
+}
+export function removeCustomCategory(name) {
+  const i = CATEGORIES.findIndex((c) => c.name === name && c.custom);
+  if (i >= 0) CATEGORIES.splice(i, 1);
+}
+export const customCategories = () => CATEGORIES.filter((c) => c.custom).map(({ name, kind, group, incomeType }) => ({ name, kind, group, incomeType }));
 export const INVEST_CATEGORIES = CATEGORIES.filter((c) => c.kind === 'investimento').map((c) => c.name);
 
 export function categoryKind(name, amount) {
@@ -54,6 +70,7 @@ export const DEFAULT_RULES = [
   ...D('Bonifici per investire', 'DIRECTA', 'FINECO', 'SCALABLE', 'TRADE REPUBLIC', 'TRADEREPUBLIC', 'DEGIRO', 'MONEYFARM', 'INTERACTIVE BROKERS', 'XTB', 'BG SAXO', 'WEBANK', 'BINCK', 'TOROS', /BONIFIC.*INVESTIM|INVESTIM.*BONIFIC/),
   ...D('PAC e fondi', 'PIANO DI ACCUMULO', 'PIANO ACCUMULO', 'PIANI DI ACCUMULO', ' PAC ', 'SOTTOSCRIZIONE', 'VERSAMENTO AGGIUNTIVO', 'FONDI COMUNI', 'FONDO COMUNE', 'EURIZON', 'ACQUISTO TITOLI', 'COMPRAVENDITA TITOLI', 'VENDITA TITOLI', 'RIMBORSO QUOTE', 'DISINVESTIM', 'INVESTIMENT', 'INTESA SANPAOLO VITA', 'FIDEURAM', 'GESTIONE PATRIMONIAL', 'POLIZZA VITA'),
   ...D('Cedole e dividendi', 'CEDOL', 'DIVIDEND'),
+  ...D('Rimborso 730', 'RIMBORSO IRPEF', 'RIMBORSI IMPOSTE', ' 730 '),
   ...D('Trasferimenti interni', 'GIROCONTO', 'GIROFONDI', 'CONTO DEPOSITO'),
   ...D('Contanti', 'PRELIEVO'),
   ...D('Stipendio', 'STIPENDIO', 'EMOLUMENT', 'RETRIBUZIONE', 'ASSEGNO DI RICERCA', 'BORSA DI STUDIO'),
