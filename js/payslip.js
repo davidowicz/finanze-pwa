@@ -90,7 +90,7 @@ export function periodFromName(name) {
 
 // ---------- Importi ----------
 // Da alzare quando il lettore impara un formato nuovo: alla sincronizzazione successiva le buste paga vengono rilette.
-export const READER = 1;
+export const READER = 2;
 const AMOUNT = /^-?\d{1,3}(?:\.\d{3})*,\d{2}-?$/;
 const num = (s) => { const v = Number(s.replace(/-/g, '').replace(/\./g, '').replace(',', '.')); return s.includes('-') ? -v : v; };
 const r2 = (v) => Math.round(v * 100) / 100;
@@ -107,6 +107,11 @@ export function payslipAmounts(lines) {
   const head = ls.findIndex((l) => /VOCI VARIABILI DEL MESE/.test(l.text) && /TRATTENUTE/.test(l.text) && /COMPETENZE/.test(l.text));
   if (head < 0) return null;
   const { page } = ls[head];
+  // Paga mensile contrattuale (con 5 decimali) e codice CNEL del contratto nazionale, sopra le voci del mese.
+  const top = ls.slice(0, head).filter((l) => l.page === page);
+  const totAt = top.find((l) => /\bTOTALE$/.test(l.text));
+  const baseWord = totAt && top.filter((l) => l.top > totAt.top && l.top < totAt.top + 15).flatMap((l) => l.words).filter((w) => /^\d{1,3}(\.\d{3})*,\d{5}$/.test(w.text)).at(-1);
+  const ccnl = (top.map((l) => l.text.match(/\bCNEL\s+([A-Z0-9]{4})\b/)).find(Boolean) || [])[1] || '';
   const col = (re) => ls[head].words.find((w) => re.test(w.text));
   const xT = col(/^TRATTENUTE/).x0 - 15, xC = col(/^COMPETENZE/).x0 - 10;
   const rest = ls.slice(head + 1).filter((l) => l.page === page);
@@ -142,6 +147,8 @@ export function payslipAmounts(lines) {
     pensionEmployer: sum((i) => i.side === 'azienda' && fund(i)), // Fon.Te., quota dell'azienda
     tfrFund: info.tfrFund || 0, tfrCompany: info.tfrCompany || 0, net,
   };
+  if (baseWord) out.base = r2(num(baseWord.text));
+  if (ccnl) out.ccnl = ccnl;
   out.other = r2(out.gross - out.inps - out.tax - out.pension - net); // fondo sanitario, iscrizioni, arrotondamenti
   out.balanced = Math.abs(sum(C) - totC) < 0.005 && Math.abs(sum(T) - totT) < 0.005 && Math.abs(totC - totT - net) < 1;
   return out;

@@ -5,6 +5,7 @@ import { parseRendicontoTitoli, portfolioStats } from './portfolio.js';
 import { driveTarget, finalName } from './docnames.js';
 import { payslipPeriod, payslipTarget, isArchivedPayslip, periodFromName, payslipAmounts, payslipEmployer, matchesEmployer, payslipKey, payslipRows, READER, monthName, validMonth, PAYSLIP_KINDS } from './payslip.js';
 import { MANAGED, stamp, maybeMisplaced, sortPlan } from './sorting.js';
+import { compareJobs, REGIMES, LOCAL_TAX } from './compare.js';
 import { md5 } from './md5.js';
 import './expected.js'; // definisce globalThis.FinanzeExpected (condiviso col service worker)
 const expectedDocs = () => globalThis.FinanzeExpected.expectedDocs(state.meta);
@@ -64,6 +65,7 @@ async function load() {
     drive: await db.getMeta('drive', { clientId: '', folder: '', files: {}, lastSync: null }),
     portfolio: await db.getMeta('portfolio', {}),
     payslips: await db.getMeta('payslips', {}),
+    contracts: await db.getMeta('contracts', {}),
     notify: await db.getMeta('notify', {}),
   };
 }
@@ -201,6 +203,7 @@ function renderOverview(main) {
       { name: 'Entrate straordinarie', color: c4, values: series.map((r) => r.extra) }] })));
   main.append(salaryCard(from, to, c1));
   main.append(payslipCard(from, to) || '');
+  main.append(compareCard() || '');
   main.append(chartCard('Risparmio accumulato', 'Entrate meno spese dall\'inizio del periodo, e la parte spostata in investimenti (importi versati, non il valore di mercato).',
     [{ name: 'Risparmio totale', color: c1 }, { name: 'Di cui investito', color: c3 }],
     (box) => lineChart(box, { months: ms, bands, label: 'Risparmio accumulato e parte investita', series: [
@@ -306,6 +309,82 @@ function pensionCard(from, to) {
       h('thead', {}, h('tr', {}, h('th', {}, 'Mese'), ...cols.map(([, l]) => h('th', { class: 'num' }, l)), h('th', { class: 'num' }, 'Totale'))),
       h('tbody', {}, ...rows.slice().reverse().map((p) => h('tr', {}, h('td', {}, slipLabel(p)),
         ...cols.map(([k]) => h('td', { class: 'num' }, euro(p[k], 2))), h('td', { class: 'num' }, euro(sum(p), 2))))))));
+}
+
+// Confronto annuo tra lavori: stesso metro per datori, contratti e numero di mensilità diversi.
+function compareCard() {
+  const { year, known, jobs } = compareJobs({ txs: state.txs, payslips: state.meta.payslips, contracts: state.meta.contracts });
+  if (!jobs.length) return null;
+  const line = (label, v, sub) => h('div', { class: 'cmp-line' }, h('span', {}, label, sub ? h('span', { class: 'muted small' }, ` ${sub}`) : null), h('strong', {}, v));
+  const real = jobs.filter((j) => j.source !== 'offerta');
+  const current = real.at(-1);
+  const card = h('section', { class: 'card', id: 'compare' }, h('h2', {}, 'Un anno di lavoro a confronto'),
+    note(`Netto di dodici mesi pieni, con tutte le mensilità, le detrazioni che spettano (anche se oggi non sono in busta) e le addizionali. Regole fiscali ${year}, senza altri redditi né familiari a carico. Dove c'è solo l'accredito sul conto, è la media degli ultimi 12 mesi riportata all'anno.`),
+    known ? null : h('p', { class: 'warn small' }, `Le regole fiscali di quest'anno non sono ancora nell'app: uso quelle del ${year}.`));
+  jobs.forEach((j) => {
+    const { contract: c, result: r } = j;
+    const prev = j.source === 'offerta' ? current : real[real.indexOf(j) - 1];
+    const d = prev ? r.net - prev.result.net : null;
+    const saved = r.total - r.net;
+    card.append(h('div', { class: 'job' },
+      h('div', { class: 'cmp-head' }, h('div', { class: 'job-name' }, j.name),
+        h('button', { class: 'btn small', 'aria-label': `Modifica ${j.name}`, onclick: () => contractDialog(j) }, 'Modifica')),
+      h('div', { class: 'muted small' }, [j.source === 'offerta' ? 'offerta' : `${monthLabel(j.first)} – ${monthLabel(j.last)}`,
+        c.regime === 'netto' ? `dal conto, su ${c.basis || 12} mesi` : `lordo ${euro(c.ral)} in ${c.months} mensilità${c.monthsSure === false ? ' (da confermare)' : ''}`, j.edited ? 'corretto a mano' : null].filter(Boolean).join(' · ')),
+      h('div', { class: 'cmp-big' }, euro(r.net), h('span', { class: 'muted small' }, ` netti l'anno, ${euro(r.net / 12)} al mese`)),
+      d != null ? h('div', { class: 'small' }, `${signed(d)} l'anno (${sPct(d / prev.result.net)}) rispetto a ${prev.name}`) : null,
+      saved > 0.5 ? h('div', { class: 'small' }, `Più ${euro(saved)} tra TFR e fondo pensione: ${euro(r.total)} in tutto`) : null,
+      c.regime !== 'netto' ? h('details', {}, h('summary', {}, 'Come ci si arriva'), h('div', { class: 'cmp-lines' },
+        line('Lordo annuo', euro(c.ral)), line('Contributi', `−${euro(r.inps)}`), r.pension ? line('Fondo pensione, quota tua', `−${euro(r.pension)}`) : null,
+        r.tax ? line('IRPEF', `−${euro(r.tax)}`, `dopo ${euro(r.credit)} di detrazioni`) : null, r.local ? line('Addizionali', `−${euro(r.local)}`, 'stima') : null,
+        r.bonus ? line('Bonus esentasse', `+${euro(r.bonus)}`) : null, line('Netto', euro(r.net)),
+        r.tfr ? line('TFR', euro(r.tfr), 'tassato quando lo ritiri') : null, r.employer ? line('Fondo pensione, quota azienda', euro(r.employer)) : null)) : null,
+      r.back ? h('p', { class: 'small' }, `Oggi in busta ti trattengono il ${(c.withheld * 100).toFixed(1).replace('.', ',')}% di IRPEF. Su un anno pieno sono circa ${euro(r.back)} in più del dovuto, che tornano con il conguaglio o con il 730.`) : null));
+  });
+  card.append(h('div', { class: 'btn-row' }, h('button', { class: 'btn', onclick: () => contractDialog(null) }, 'Aggiungi un\'offerta')));
+  return card;
+}
+
+// Correzione dei dati di un lavoro, o una nuova offerta. Si salvano solo i valori cambiati: gli altri
+// continuano a seguire le buste paga.
+function contractDialog(j) {
+  const offer = !j || j.source === 'offerta';
+  const c = j?.contract || { regime: 'dipendente', months: 13, inps: 0.0919, pension: 0, pensionEmployer: 0, tfr: 0.0691, local: LOCAL_TAX };
+  const show = (v, k = 1) => (v == null ? '' : String(Math.round(v * k * 100) / 100).replace('.', ','));
+  const read = (el, k = 1) => { const s = el.value.trim().replace(/\s|€|%/g, ''); if (!s) return null; const v = Number(s.includes(',') ? s.replace(/\./g, '').replace(',', '.') : s.replace(/\.(?=\d{3}(\D|$))/g, '')); return Number.isFinite(v) && v >= 0 ? v / k : NaN; };
+  const input = (v, k) => h('input', { class: 'input', inputmode: 'decimal', value: show(v, k) });
+  const name = h('input', { class: 'input', value: j?.name || '', placeholder: 'es. Offerta azienda X' });
+  const regime = h('select', { class: 'select' }, ...Object.entries(REGIMES).map(([k, l]) => h('option', { value: k, selected: k === c.regime }, l)));
+  const f = { ral: input(c.ral), months: input(c.months), net: input(c.net), inps: input(c.inps ?? 0.0919, 100), pension: input(c.pension ?? 0, 100), pensionEmployer: input(c.pensionEmployer ?? 0, 100), tfr: input(c.tfr ?? 0.0691, 100), local: input(c.local ?? LOCAL_TAX, 100) };
+  const start = Object.fromEntries(Object.entries(f).map(([k, el]) => [k, el.value]));
+  // La RAL segue le mensilità finché non la scrivi tu.
+  f.months.addEventListener('input', () => { const m = read(f.months); if (j?.base?.ral && f.ral.value === start.ral && m) { f.ral.value = show(Math.round(j.base.ral / j.base.months * m)); start.ral = f.ral.value; } });
+  const gross = h('div', { class: 'form' }, h('label', {}, 'Lordo annuo (RAL), €', f.ral), h('label', {}, 'Numero di mensilità', f.months),
+    h('label', {}, 'Contributi a tuo carico, %', f.inps), h('label', {}, 'Fondo pensione, quota tua, %', f.pension), h('label', {}, 'Fondo pensione, quota azienda, %', f.pensionEmployer),
+    h('label', {}, 'TFR, % (0 se non previsto)', f.tfr), h('label', {}, 'Addizionali regionale e comunale, %', f.local));
+  const net = h('div', { class: 'form' }, h('label', {}, 'Netto annuo, €', f.net));
+  const toggle = () => { net.hidden = regime.value !== 'netto'; gross.hidden = regime.value === 'netto'; };
+  regime.addEventListener('change', () => { if (regime.value === 'esente') { f.tfr.value = '0'; f.local.value = '0'; } toggle(); });
+  toggle();
+  const saveAll = async (key, value) => { state.meta.contracts = { ...state.meta.contracts, [key]: { ...value, updatedAt: new Date().toISOString() } }; await db.setMeta('contracts', state.meta.contracts); render(); return true; };
+  openDialog(offer ? (j ? 'Modifica offerta' : 'Nuova offerta') : `Dati di ${j.name}`, h('div', {},
+    h('div', { class: 'form' }, h('label', {}, 'Nome', name), h('label', {}, 'Tipo di reddito', regime)), gross, net),
+  async () => {
+    if (!name.value.trim()) { toast('Scrivi un nome.'); return false; }
+    const old = (j && state.meta.contracts[j.key]) || {};
+    const out = offer ? { offer: true, name: name.value.trim(), regime: regime.value } : { ...old };
+    if (!offer) { if (name.value.trim() !== j.name) out.name = name.value.trim(); if (regime.value !== c.regime) out.regime = regime.value; }
+    const pctKeys = ['inps', 'pension', 'pensionEmployer', 'tfr', 'local'];
+    for (const k of regime.value === 'netto' ? ['net'] : ['ral', 'months', ...pctKeys]) {
+      const v = read(f[k], pctKeys.includes(k) ? 100 : 1);
+      if (Number.isNaN(v) || (v == null && ['ral', 'months', 'net'].includes(k)) || (k === 'months' && (v < 1 || v > 20)) || (pctKeys.includes(k) && v > 0.6)) { toast(`Controlla: ${f[k].closest('label').firstChild.textContent}`); return false; }
+      if (offer || f[k].value !== start[k] || (out.regime && out.regime !== j.base.regime)) out[k] = v ?? 0;
+    }
+    return saveAll(j?.key || `offer:${uid()}`, out);
+  }, j && (offer || j.edited || state.meta.contracts[j.key]) ? async () => {
+    if (!confirm(offer ? `Eliminare “${j.name}”?` : 'Tornare ai dati letti da buste paga e conto?')) return false;
+    return saveAll(j.key, offer ? { offer: true, deleted: true } : {});
+  } : null);
 }
 
 // Salva una busta paga letta; se il mese è stato corretto toglie la versione con il mese sbagliato.
@@ -1229,6 +1308,11 @@ async function importJson(file) {
     if (data.meta?.customCategories) { addCustomCategories(data.meta.customCategories); await db.setMeta('customCategories', customCategories()); }
     if (data.meta?.historyCutoff) { state.meta.historyCutoff = data.meta.historyCutoff; await db.setMeta('historyCutoff', data.meta.historyCutoff); }
     if (data.meta?.portfolio) { state.meta.portfolio = { ...data.meta.portfolio, ...state.meta.portfolio }; await db.setMeta('portfolio', state.meta.portfolio); }
+    if (data.meta?.contracts) {
+      const cur = { ...state.meta.contracts };
+      for (const [k, c] of Object.entries(data.meta.contracts)) if (!cur[k] || (c.updatedAt || '') >= (cur[k].updatedAt || '')) cur[k] = c;
+      state.meta.contracts = cur; await db.setMeta('contracts', cur);
+    }
     if (data.meta?.payslips) { state.meta.payslips = { ...data.meta.payslips, ...state.meta.payslips }; await db.setMeta('payslips', state.meta.payslips); }
     if (data.meta?.statements) { state.meta.statements = { ...data.meta.statements, ...state.meta.statements }; await db.setMeta('statements', state.meta.statements); }
     await recategorizeAll();
@@ -1246,7 +1330,7 @@ async function exportBackup() {
   const data = {
     app: APP_ID, version: 1, exportedAt: new Date().toISOString(),
     transactions: state.txs, rules: state.rules, phases: state.phases,
-    meta: { historyCutoff: state.meta.historyCutoff, customCategories: customCategories(), portfolio: state.meta.portfolio, payslips: state.meta.payslips, statements: state.meta.statements },
+    meta: { historyCutoff: state.meta.historyCutoff, customCategories: customCategories(), portfolio: state.meta.portfolio, payslips: state.meta.payslips, contracts: state.meta.contracts, statements: state.meta.statements },
   };
   const name = `finanze-backup-${new Date().toISOString().slice(0, 10)}.json`;
   const file = new File([JSON.stringify(data)], name, { type: 'application/json' });

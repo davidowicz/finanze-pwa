@@ -245,6 +245,12 @@ dialog::backdrop { background: rgba(0,0,0,.4); }
 .events li { padding: 8px 0; border-bottom: 1px solid var(--grid); }
 .events li.ev-main strong { color: var(--accent); }
 
+#compare .job { margin-top: 10px; }
+.cmp-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.cmp-big { font-size: 22px; font-weight: 700; margin: 6px 0 4px; font-variant-numeric: tabular-nums; }
+.cmp-big .small { font-weight: 400; }
+.cmp-line { display: flex; justify-content: space-between; gap: 12px; padding: 4px 0; border-bottom: 1px solid var(--grid); font-size: 13.5px; }
+.cmp-line strong { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .payslip { margin: 8px 0 14px; }
 .payslip .form { flex-flow: row wrap; gap: 8px; }
 .payslip .form label:not(.check) { flex: 1 1 160px; min-width: 0; }

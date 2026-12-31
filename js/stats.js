@@ -183,8 +183,9 @@ export function salaryStats(txs, threshold = 0.008) {
     const month = monthKey(effDate(t));
     const emp = employerOf(t);
     const k = `${emp}|${month}`;
-    const r = map.get(k) || { employer: emp, month, total: 0, extra: '' };
+    const r = map.get(k) || { employer: emp, month, total: 0, extra: '', txIds: [] };
     r.total += t.amount;
+    r.txIds.push(t.id);
     const txt = normText(`${t.op} ${t.details}`);
     if (/TREDICESIMA|13MA|13\^/.test(txt)) r.extra = 'tredicesima';
     if (/QUATTORDICESIMA|14MA|14\^/.test(txt)) r.extra = 'quattordicesima';
