@@ -253,6 +253,11 @@ dialog::backdrop { background: rgba(0,0,0,.4); }
 .cmp-line strong { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .trip { border-bottom: 1px solid var(--grid); font-size: 13.5px; }
 .trip > summary { display: flex; align-items: center; gap: 8px; font-weight: 400; }
+/* Il triangolo del browser sparisce con display: flex: senza freccia non si capisce che si apre. */
+.trip > summary::before { content: ''; flex: none; width: 7px; height: 7px; margin: 0 3px; border: solid currentColor; border-width: 0 2px 2px 0; transform: rotate(-45deg); }
+.trip[open] > summary::before { transform: rotate(45deg); }
+.trip > summary::-webkit-details-marker { display: none; }
+.trip > summary:hover .trip-name { text-decoration: underline; }
 .trip-name { flex: 1; min-width: 0; }
 .trip-name .small { display: block; }
 .trip strong { white-space: nowrap; font-variant-numeric: tabular-nums; }

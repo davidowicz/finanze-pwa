@@ -247,6 +247,18 @@ function addNewTrips(cur, parsed) {
   }
 }
 
+// Gruppi importati con una versione che non conosceva i gruppi misti: erano finiti tra le spese di casa.
+// Un tipo scelto da te non si tocca. Restituisce true se qualcosa è cambiato.
+export function upgradeGroups(groups) {
+  let changed = false;
+  for (const g of groups) {
+    if (!g.edited && g.type === 'casa' && describeGroup(g).type === 'misto') { g.type = 'misto'; changed = true; }
+    if (g.type === 'misto' && !g.trips) { g.trips = proposeTrips(g); changed = true; }
+    for (const r of g.rows) if (!r.payment && isBalance(r.desc, r.cost, r.net)) { r.payment = true; changed = true; }
+  }
+  return changed;
+}
+
 // Unisce i gruppi di un backup: vince la versione modificata per ultima. L'id resta quello di questo dispositivo.
 export function mergeGroups(mine, incoming) {
   const out = mine.slice();
@@ -255,7 +267,8 @@ export function mergeGroups(mine, incoming) {
     if (i < 0) { out.push(g); continue; }
     const cur = out[i], newer = (g.updatedAt || '') > (cur.updatedAt || '');
     // Un nome scelto da te vale più di uno proposto dall'app, anche se è stato scritto prima.
-    const named = !!g.edited === !!cur.edited ? (newer ? g : cur) : g.edited ? g : cur;
+    const sorted = g.type === 'misto' && g.trips && cur.type === 'casa' && !cur.trips; // il backup ha già i viaggi separati
+    const named = sorted ? g : !!g.edited === !!cur.edited ? (newer ? g : cur) : g.edited ? g : cur;
     out[i] = { ...(newer ? g : cur), id: cur.id, name: named.name, type: named.type, edited: named.edited, trips: named.trips || (g.trips || cur.trips), album: named.album || g.album || cur.album };
   }
   return out;

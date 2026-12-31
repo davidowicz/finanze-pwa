@@ -6,7 +6,7 @@ import { driveTarget, finalName } from './docnames.js';
 import { payslipPeriod, payslipTarget, isArchivedPayslip, periodFromName, payslipAmounts, payslipEmployer, employerFolder, matchesEmployer, payslipKey, payslipRows, sameSlipEmployer, certificateYear, READER, monthName, validMonth, PAYSLIP_KINDS } from './payslip.js';
 import { MANAGED, stamp, maybeMisplaced, sortPlan } from './sorting.js';
 import { compareJobs, REGIMES, LOCAL_TAX } from './compare.js';
-import { sameGroup, driveName, isSplitwiseCsv, parseSplitwise, addGroup, mergeGroups, guessMe, reconcile, houseAndTrips, tripDates, span, proposeTrips, tripCandidates, albumUrl, longDate } from './splitwise.js';
+import { sameGroup, driveName, isSplitwiseCsv, parseSplitwise, addGroup, mergeGroups, guessMe, reconcile, houseAndTrips, tripDates, span, proposeTrips, tripCandidates, albumUrl, longDate, upgradeGroups } from './splitwise.js';
 import { md5 } from './md5.js';
 import './expected.js'; // definisce globalThis.FinanzeExpected (condiviso col service worker)
 const expectedDocs = () => globalThis.FinanzeExpected.expectedDocs(state.meta);
@@ -70,6 +70,7 @@ async function load() {
     notify: await db.getMeta('notify', {}),
     splitwise: await db.getMeta('splitwise', { me: '', count: true, groups: [] }),
   };
+  if (upgradeGroups(state.meta.splitwise.groups)) await db.setMeta('splitwise', state.meta.splitwise);
 }
 
 async function recategorizeAll() {
@@ -1552,6 +1553,7 @@ async function importJson(file) {
     if (data.meta?.splitwise) {
       const inc = data.meta.splitwise, cur = state.meta.splitwise;
       state.meta.splitwise = { ...cur, me: cur.me || inc.me || '', count: cur.groups.length ? cur.count : inc.count, groups: mergeGroups(cur.groups, inc.groups) };
+      upgradeGroups(state.meta.splitwise.groups);
       await db.setMeta('splitwise', state.meta.splitwise);
     }
     if (data.meta?.payslips) { state.meta.payslips = { ...data.meta.payslips, ...state.meta.payslips }; await db.setMeta('payslips', state.meta.payslips); }
@@ -1560,7 +1562,7 @@ async function importJson(file) {
     state.meta.imports.push({ at: new Date().toISOString(), file: file.name, added: fresh.length, duplicates: data.transactions.length - fresh.length });
     await db.setMeta('imports', state.meta.imports);
     const kept = rr.kept + pr.kept;
-    toast(`${fresh.length} movimenti nuovi, ${changedTx.length} categorie corrette, ${rr.taken} regole e ${pr.taken} fasi importate${kept ? `; ${kept} tenute nella versione più recente già presente` : ''}.`);
+    toast(`${fresh.length} movimenti nuovi, ${changedTx.length} categorie corrette, ${rr.taken} regole e ${pr.taken} fasi importate${kept ? `; ${kept} tenute nella versione più recente già presente` : ''}.${data.meta?.splitwise ? ` Gruppi Splitwise: ${data.meta.splitwise.groups.length}.` : ''}`);
     render();
   } catch (err) {
     toast(`Import non riuscito: ${err.message || err}`);
