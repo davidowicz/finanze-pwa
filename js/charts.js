@@ -95,7 +95,7 @@ function placeTip(tip, container, x, y) {
 
 /**
  * Grafico a linee per mese, con fasce di sfondo per le fasi di vita.
- * opts: { months: ['2021-01', ...], series: [{name, color, values, area?}], bands: [{start, end, label}],
+ * opts: { months: ['2021-01', ...], series: [{name, color, values, area?, dash?}], bands: [{start, end, label}],
  *         height?, zero? }
  */
 export function lineChart(container, opts) {
@@ -104,7 +104,7 @@ export function lineChart(container, opts) {
   if (!months.length) return;
   const W = Math.max(280, container.clientWidth);
   const H = opts.height || 230;
-  const m = { l: 52, r: 12, t: bands.length ? 26 : 12, b: 26 };
+  const m = { l: 46, r: 8, t: bands.length ? 26 : 12, b: 26 };
   const all = series.flatMap((s) => s.values).filter((v) => v != null);
   let lo = Math.min(0, ...all), hi = Math.max(0, ...all);
   const ticks = niceTicks(lo, hi, 4);
@@ -138,7 +138,8 @@ export function lineChart(container, opts) {
   // Asse X: un'etichetta per anno (o per trimestre se il periodo è breve)
   // Con pochi punti non consecutivi (es. fine trimestre) si etichetta ogni punto, o uno sì e uno no se lo spazio è poco.
   const short = n <= 18;
-  const each = n <= 8 ? ((W - m.l - m.r) / n < 64 ? 2 : 1) : 0;
+  const quarters = short && n > 8 && !months.some((mk) => (Number(mk.slice(5, 7)) - 1) % 3 === 0); // fine trimestre: marzo, giugno…
+  const each = n <= 8 ? ((W - m.l - m.r) / n < 64 ? 2 : 1) : quarters ? Math.ceil(n * 72 / (W - m.l - m.r)) : 0;
   months.forEach((mk, i) => {
     const mm = Number(mk.slice(5, 7));
     if (each ? (n - 1 - i) % each === 0 : (short && (mm - 1) % 3 === 0) || (!short && mm === 1)) {
@@ -159,7 +160,7 @@ export function lineChart(container, opts) {
         el('path', { d: `M${X(run[0])},${Y(0)}L${pts.join('L')}L${X(run.at(-1))},${Y(0)}Z`, fill: s.color, 'fill-opacity': 0.1, stroke: 'none' }, svg);
       }
       if (run.length === 1) el('circle', { cx: X(run[0]), cy: Y(s.values[run[0]]), r: 2.5, fill: s.color }, svg);
-      else el('path', { d: `M${pts.join('L')}`, fill: 'none', stroke: s.color, 'stroke-width': 2, 'stroke-linejoin': 'round', 'stroke-linecap': 'round' }, svg);
+      else el('path', { d: `M${pts.join('L')}`, fill: 'none', stroke: s.color, 'stroke-width': s.dash ? 2 : 2.5, 'stroke-linejoin': 'round', 'stroke-linecap': 'round', ...(s.dash ? { 'stroke-dasharray': '5 5' } : {}) }, svg);
     }
   }
 
@@ -209,6 +210,69 @@ export function lineChart(container, opts) {
 }
 
 /**
+ * Barre verticali affiancate: un gruppo per mese (o per anno), una barra per serie.
+ * opts: { labels: ['G', ...] sotto le barre, titles: ['gennaio 2026', ...] nel riquadro, series: [{name, color, values}],
+ *         height?, label?, format?, extraTip? }
+ */
+export function barChart(container, opts) {
+  container.querySelectorAll('svg, .chart-tip').forEach((n) => n.remove());
+  const { labels, titles, series } = opts;
+  const n = labels.length;
+  if (!n) return;
+  const W = Math.max(240, container.clientWidth), H = opts.height || 170;
+  const m = { l: 46, r: 2, t: 8, b: 24 };
+  const all = series.flatMap((s) => s.values);
+  const ticks = niceTicks(Math.min(0, ...all), Math.max(1, ...all), 3);
+  const lo = ticks[0], hi = ticks.at(-1);
+  const Y = (v) => m.t + (1 - (v - lo) / (hi - lo)) * (H - m.t - m.b);
+  const slot = (W - m.l - m.r) / n, k = series.length, gap = k > 1 ? 2 : 0;
+  const bw = Math.max(2, Math.min(k > 1 ? 18 : 26, (slot * 0.72 - gap * (k - 1)) / k));
+  const svg = el('svg', { viewBox: `0 0 ${W} ${H}`, width: W, height: H, role: 'img', 'aria-label': opts.label || 'grafico a barre' });
+  container.appendChild(svg);
+  for (const t of ticks) {
+    el('line', { x1: m.l, x2: W - m.r, y1: Y(t), y2: Y(t), class: t === 0 ? 'axis' : 'grid' }, svg);
+    text(svg, m.l - 8, Y(t) + 4, euroCompact(t), { class: 'tick', 'text-anchor': 'end' });
+  }
+  const tip = makeTooltip(container);
+  const fmt = opts.format || ((v) => euro(v));
+  const groups = labels.map((lab, i) => {
+    const g = el('g', { class: 'col' }, svg);
+    const cx = m.l + slot * (i + 0.5), w = bw * k + gap * (k - 1);
+    el('rect', { x: m.l + slot * i, y: 0, width: slot, height: H, rx: 6, class: 'col-bg' }, g);
+    series.forEach((s, j) => {
+      const v = s.values[i];
+      if (!v) return;
+      const x = cx - w / 2 + j * (bw + gap), y0 = Y(0), y1 = Y(v), r = Math.min(4, bw / 2, Math.abs(y1 - y0)), dir = v > 0 ? 1 : -1;
+      el('path', { d: `M${x},${y0}V${y1 + dir * r}Q${x},${y1} ${x + r},${y1}H${x + bw - r}Q${x + bw},${y1} ${x + bw},${y1 + dir * r}V${y0}Z`, fill: s.color }, g);
+    });
+    text(g, cx, H - 6, lab, { class: 'tick', 'text-anchor': 'middle' });
+    return g;
+  });
+  const hit = el('rect', { x: m.l, y: 0, width: W - m.l - m.r, height: H, fill: 'transparent', tabindex: 0 }, svg);
+  let cur = n - 1;
+  const show = (i) => {
+    cur = i;
+    groups.forEach((g, j) => g.classList.toggle('hover', j === i));
+    const rows = series.map((s) => ({ name: s.name, value: fmt(s.values[i]), color: s.color }));
+    if (opts.extraTip) rows.push(...opts.extraTip(i));
+    fillTip(tip, titles[i], rows);
+    const scale = svg.getBoundingClientRect().width / W;
+    placeTip(tip, container, (m.l + slot * (i + 0.5)) * scale, 0);
+  };
+  const hide = () => { groups.forEach((g) => g.classList.remove('hover')); tip.style.display = 'none'; };
+  const at = (e) => { const r = svg.getBoundingClientRect(); return Math.max(0, Math.min(n - 1, Math.floor(((e.clientX - r.left) / r.width * W - m.l) / slot))); };
+  hit.addEventListener('pointermove', (e) => show(at(e)));
+  hit.addEventListener('pointerdown', (e) => { show(at(e)); hit.focus({ preventScroll: true }); });
+  hit.addEventListener('pointerleave', (e) => { if (e.pointerType !== 'touch') hide(); });
+  hit.addEventListener('focus', () => show(cur));
+  hit.addEventListener('blur', hide);
+  hit.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowLeft') show(Math.max(0, cur - 1));
+    if (e.key === 'ArrowRight') show(Math.min(n - 1, cur + 1));
+  });
+}
+
+/**
  * Barre orizzontali, una serie, anche con valori negativi (asse dello zero).
  * items: [{label, value, detail?, color?}]
  */
@@ -218,7 +282,7 @@ export function hBarChart(container, opts) {
   if (!items.length) return;
   const W = Math.max(280, container.clientWidth);
   const rowH = opts.onClick ? 36 : 28, barH = 16, r = 4;
-  const labelW = Math.min(158, Math.round(W * 0.45));
+  const labelW = Math.min(150, Math.round(W * 0.4));
   const valueW = 60;
   const H = items.length * rowH + 8;
   const minV = Math.min(0, opts.min ?? 0, ...items.map((i) => i.value));
@@ -242,7 +306,7 @@ export function hBarChart(container, opts) {
     const w = Math.max(2, Math.abs(end - zero));
     const by = y + (rowH - barH) / 2;
     const rr = Math.min(r, w);
-    const fill = it.color || opts.color || 'var(--series-1)';
+    const fill = it.color || opts.color || 'var(--k-risparmi)';
     let d;
     if (it.value >= 0) {
       const xa = zero, xb = zero + w;

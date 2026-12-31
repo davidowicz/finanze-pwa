@@ -214,7 +214,7 @@ export function salaryStats(txs, threshold = 0.008) {
       } else if (next != null && rel(next, level) <= threshold) {
         events.push({ month: list[i].month, employer, type: 'una tantum', from: level, to: vals[i] });
       } else if (next != null && rel(next, vals[i]) <= threshold) {
-        events.push({ month: list[i].month, employer, type: vals[i] > level ? 'aumento' : 'riduzione', from: vals[i - 1], to: vals[i] });
+        events.push({ month: list[i].month, employer, type: vals[i] > level ? 'aumento' : 'riduzione', from: level, to: vals[i] });
         level = vals[i];
       } else if (next == null) {
         events.push({ month: list[i].month, employer, type: 'ultimo mese, diverso', from: level, to: vals[i] });

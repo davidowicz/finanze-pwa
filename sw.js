@@ -1,10 +1,10 @@
 // Service worker: tiene in cache i file dell'app così funziona anche offline.
 // I dati non passano di qui: stanno in IndexedDB.
-const VERSION = 'finanze-v20';
+const VERSION = 'finanze-v21';
 importScripts('./js/expected.js'); // globalThis.FinanzeExpected
 const FILES = [
-  './', './index.html', './manifest.webmanifest', './css/app.css',
-  './js/app.js', './js/db.js', './js/intesa.js', './js/intesa-pdf.js', './js/drive.js', './js/categories.js', './js/stats.js', './js/charts.js', './js/portfolio.js', './js/docnames.js', './js/payslip.js', './js/sorting.js', './js/tax.js', './js/compare.js', './js/splitwise.js', './js/md5.js', './js/expected.js',
+  './', './index.html', './manifest.webmanifest', './css/app.css', './fonts/geist.woff2',
+  './js/app.js', './js/ui.js', './js/db.js', './js/intesa.js', './js/intesa-pdf.js', './js/drive.js', './js/categories.js', './js/stats.js', './js/charts.js', './js/portfolio.js', './js/docnames.js', './js/payslip.js', './js/sorting.js', './js/tax.js', './js/compare.js', './js/splitwise.js', './js/md5.js', './js/expected.js',
   './vendor/xlsx.full.min.js', './vendor/pdfjs/pdf.min.mjs', './vendor/pdfjs/pdf.worker.min.mjs', './icons/icon.svg', './icons/icon-192.png', './icons/icon-512.png', './icons/icon-maskable-512.png',
 ];
 
@@ -71,7 +71,7 @@ async function checkDocuments() {
   const due = self.FinanzeExpected.expectedDocs(meta).filter((d) => d.status !== 'prossimo' && !notified.has(d.key));
   for (const d of due) {
     await self.registration.showNotification('Finanze: documento da scaricare', {
-      body: d.text, tag: d.key, icon: './icons/icon-192.png', badge: './icons/icon-192.png', data: { url: './#data' },
+      body: d.text, tag: d.key, icon: './icons/icon-192.png', badge: './icons/icon-192.png', data: { url: './#documenti' },
     });
     notified.add(d.key);
   }

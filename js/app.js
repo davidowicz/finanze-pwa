@@ -12,38 +12,26 @@ import './expected.js'; // definisce globalThis.FinanzeExpected (condiviso col s
 const expectedDocs = () => globalThis.FinanzeExpected.expectedDocs(state.meta);
 import { CATEGORIES, UNCATEGORIZED, DEFAULT_RULES, INVEST_CATEGORIES, KIND_LABELS, categorize, categoryKind, matchesRule, addCustomCategories, removeCustomCategory, customCategories } from './categories.js';
 import * as drive from './drive.js';
-import { summarize, monthlySeries, phaseStats, dataBounds, GROUPS, monthKey, monthRange, investStats, investCandidates, salaryStats, completeUntil } from './stats.js';
-import { lineChart, hBarChart, euro, monthLabel } from './charts.js';
+import { summarize, monthlySeries, phaseStats, dataBounds, GROUPS, monthKey, monthRange, investStats, investCandidates, salaryStats, completeUntil, inPeriod, effDate } from './stats.js';
+import { lineChart, barChart, hBarChart, euro, monthLabel } from './charts.js';
+import { h, icon, tile, categoryLook, title, card, big, field, link, source, legend, bar, splitBar, notice, row, toggle, signed, sPct, scene } from './ui.js';
 
 const APP_ID = 'finanze-pwa';
 const state = {
   txs: [], rules: [], phases: [], meta: {},
-  view: 'overview', period: 'all',
-  filter: { q: '', category: '', only: '' },
-  listLimit: 150,
+  view: 'home', arg: '', period: null,
+  filter: { q: '', category: '', only: '' }, // only: '' | uncat | entrata | spesa | investimento
+  listLimit: 150, selected: null, // movimento aperto nel pannello a destra (computer)
+  docKind: '', docAll: false, sorting: false, open: new Set(),
 };
 
-// ---------- Utilità DOM (testo sempre via textContent: i dati della banca non sono HTML) ----------
-function h(tag, attrs = {}, ...children) {
-  const n = document.createElement(tag);
-  for (const [k, v] of Object.entries(attrs || {})) {
-    if (v == null || v === false) continue;
-    if (k === 'class') n.className = v;
-    else if (k.startsWith('on') && typeof v === 'function') n.addEventListener(k.slice(2), v);
-    else if (k === 'value') n.value = v;
-    else if (v === true) n.setAttribute(k, '');
-    else n.setAttribute(k, v);
-  }
-  for (const c of children.flat()) {
-    if (c == null || c === false) continue;
-    n.appendChild(c instanceof Node ? c : document.createTextNode(String(c)));
-  }
-  return n;
-}
 const $ = (sel) => document.querySelector(sel);
 const pct = (v) => (v == null ? '—' : `${Math.round(v * 100)}%`);
 const fmtDate = (d) => `${d.slice(8, 10)}/${d.slice(5, 7)}/${d.slice(0, 4)}`;
 const uid = () => (crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random().toString(16).slice(2)}`);
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+const isWide = () => window.matchMedia('(min-width: 960px)').matches; // da qui in su: menu a sinistra e più colonne
+const COLORS = { income: 'var(--k-risparmi)', spend: 'var(--k-spend)', invest: 'var(--k-investimenti)', extra: 'var(--k-extra)' };
 
 function toast(msg) {
   const t = $('#toast');
@@ -69,6 +57,7 @@ async function load() {
     contracts: await db.getMeta('contracts', {}),
     notify: await db.getMeta('notify', {}),
     splitwise: await db.getMeta('splitwise', { me: '', count: true, groups: [] }),
+    ui: await db.getMeta('ui', {}), // sezioni: ordine e quali sono spente
   };
   if (upgradeGroups(state.meta.splitwise.groups)) await db.setMeta('splitwise', state.meta.splitwise);
 }
@@ -86,11 +75,22 @@ async function recategorizeAll() {
   return changed.length;
 }
 
-function periodRange() {
-  const p = state.period;
+// ---------- Periodo: si sceglie una volta e vale in tutta l'app ----------
+const phasesSorted = () => state.phases.slice().sort((a, b) => (a.start < b.start ? -1 : 1));
+function years() {
+  const b = dataBounds(state.txs), out = [];
+  if (b) for (let y = Number(b.min.slice(0, 4)); y <= Number(b.max.slice(0, 4)); y++) out.push(y);
+  return out;
+}
+// All'avvio l'anno più recente che ha almeno un mese completo.
+function defaultPeriod() {
   const b = dataBounds(state.txs);
-  if (!b) return {};
-  if (p === 'all') return {};
+  if (!b) return 'all';
+  return `y:${(completeUntil(state.txs).until || b.max).slice(0, 4)}`;
+}
+function periodRange(p = state.period) {
+  const b = dataBounds(state.txs);
+  if (!b || !p || p === 'all') return {};
   if (p === '12m') {
     const d = new Date(b.max);
     d.setMonth(d.getMonth() - 11);
@@ -100,9 +100,48 @@ function periodRange() {
   if (p.startsWith('p:')) { const ph = state.phases.find((x) => x.id === p.slice(2)); if (ph) return { from: ph.start, to: ph.end || null }; }
   return {};
 }
+function periodLabel(p = state.period) {
+  if (p?.startsWith('y:')) return p.slice(2);
+  if (p?.startsWith('p:')) return state.phases.find((x) => x.id === p.slice(2))?.name || 'Tutto';
+  return p === '12m' ? '12 mesi' : 'Tutto';
+}
+// Da mettere in una frase: "Risparmiato nel 2026".
+function inThePeriod(p = state.period) {
+  if (p?.startsWith('y:')) return `nel ${p.slice(2)}`;
+  if (p?.startsWith('p:')) return `in “${periodLabel(p)}”`;
+  return p === '12m' ? 'negli ultimi 12 mesi' : 'da sempre';
+}
+const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
+// Periodo accanto dello stesso tipo: l'anno prima o dopo, la fase prima o dopo.
+function nextTo(step, p = state.period) {
+  const list = p?.startsWith('y:') ? years().map((y) => `y:${y}`) : p?.startsWith('p:') ? phasesSorted().map((x) => `p:${x.id}`) : [];
+  const i = list.indexOf(p);
+  return i < 0 ? null : list[i + step] || null;
+}
+function setPeriod(p) { state.period = p; state.listLimit = 150; render(); }
+
+function periodPill() {
+  const prev = nextTo(-1), next = nextTo(1), steps = /^[yp]:/.test(state.period || '');
+  const arrow = (name, label, to) => h('button', { class: 'pill-arrow', 'aria-label': label, disabled: !to, onclick: () => setPeriod(to) }, icon(name, 18));
+  return h('div', { class: 'pill period' },
+    steps ? arrow('left', 'Periodo precedente', prev) : null,
+    h('button', { class: `pill-label ${steps ? '' : 'alone'}`, 'aria-label': `Periodo: ${periodLabel()}. Cambia`, onclick: periodSheet }, h('span', {}, periodLabel()), steps ? null : icon('down', 16)),
+    steps ? arrow('right', 'Periodo successivo', next) : null);
+}
+
+function periodSheet() {
+  const opt = (value, label, sub) => h('button', { class: `choice ${state.period === value ? 'on' : ''}`, 'aria-pressed': String(state.period === value), onclick: () => { closeDialog(); setPeriod(value); } },
+    h('span', {}, label, sub ? h('span', { class: 'muted small block' }, sub) : null), state.period === value ? icon('check', 20) : null);
+  const phases = phasesSorted();
+  openSheet('Che periodo vuoi vedere?', h('div', { class: 'choices' },
+    h('div', { class: 'choice-grid' }, ...years().reverse().map((y) => opt(`y:${y}`, String(y)))),
+    opt('12m', 'Ultimi 12 mesi'), opt('all', 'Tutto lo storico'),
+    phases.length ? h('h3', { class: 'subhead' }, 'Le tue fasi') : null,
+    ...phases.map((p) => opt(`p:${p.id}`, p.name, `${fmtDate(p.start)} – ${p.end ? fmtDate(p.end) : 'in corso'}`))));
+}
 
 function phaseBands() {
-  return state.phases.slice().sort((a, b) => (a.start < b.start ? -1 : 1)).map((p) => ({ start: p.start, end: p.end || '9999-12-31', label: p.name }));
+  return phasesSorted().map((p) => ({ start: p.start, end: p.end || '9999-12-31', label: p.name }));
 }
 
 // ---------- Spese divise (Splitwise) ----------
@@ -113,339 +152,880 @@ function refreshSplit() {
   state.split = sw.me && sw.groups.length ? reconcile(state.txs, sw.groups, sw.me) : null;
   state.stat = state.split && sw.count !== false ? state.split.txs : state.txs;
 }
+const splitData = () => state.split || { txs: state.txs, items: [], links: new Map() };
 
-// ---------- Viste ----------
+// Conti usati da più riquadri della stessa schermata: si fanno una volta per ogni disegno.
+const memo = (key, fn) => { if (!state.cache.has(key)) state.cache.set(key, fn()); return state.cache.get(key); };
+const totals = () => memo('totals', () => { const { from, to } = periodRange(); return summarize(state.stat, from, to); });
+const series = () => memo('series', () => { const { from, to } = periodRange(); return monthlySeries(state.stat, from, to); });
+const homeAndTrips = () => memo('places', () => { const { from, to } = periodRange(); return houseAndTrips(splitData(), from, to); });
+const portfolio = () => memo('portfolio', () => portfolioStats(state.meta.portfolio, state.txs));
+const slips = () => memo('slips', () => { const { from, to } = periodRange(); return payslipsIn(from, to); });
+const uncategorized = () => memo('uncat', () => state.stat.filter((t) => !t.category && !t.virtual));
+const toCheck = () => memo('check', () => investCandidates(state.txs));
+
+// ---------- Sezioni ----------
+// Ogni sezione risponde a una domanda. Per aggiungerne una basta una riga qui: compare da sola nel menu, nella
+// pagina Sezioni e, con brief(), tra i riquadri della Home. brief: { value, sub, line? }; line è il testo in Sezioni.
+const SECTIONS = [
+  { id: 'risparmi', name: 'Risparmi', about: 'Quanto ti resta, e in quale fase della vita hai risparmiato di più', draw: renderSavings, inHome: false,
+    brief: () => { const s = totals(); return { value: pct(s.rate), sub: `${euro(s.workSavings / (s.months || 1))} al mese`, line: s.rate == null ? 'Nessuno stipendio nel periodo' : `${pct(s.rate)} ${inThePeriod()}` }; } },
+  { id: 'casa', name: 'Casa', about: 'Quanto ti costa vivere qui ogni mese', draw: renderHouse,
+    brief: () => { const { house } = homeAndTrips(); const pm = euro(house.total / (house.months || 1)); return { value: euro(house.total), sub: house.months ? `${pm} al mese` : 'nessuna spesa', line: house.months ? `${pm} al mese` : 'Nessuna spesa nel periodo' }; } },
+  { id: 'viaggi', name: 'Viaggi', about: 'Quanto è costato ogni viaggio, e per cosa', draw: renderTrips,
+    brief: () => { const { trips } = homeAndTrips(); const n = trips.list.length ? plural(trips.list.length, 'viaggio', 'viaggi') : trips.other > 0.5 ? 'dal conto' : 'nessun viaggio'; return { value: euro(trips.total), sub: n, line: `${cap(n)} ${inThePeriod()}` }; } },
+  { id: 'lavoro', name: 'Lavoro', about: 'Quanto guadagni davvero, e quanto vale un altro lavoro', draw: renderWork,
+    brief: () => { const n = earned(); return { value: euro(n.value), sub: n.sub, line: 'Buste paga e confronto tra lavori' }; } },
+  { id: 'investimenti', name: 'Investimenti', about: 'Quanto valgono, e quanto hai guadagnato', draw: renderInvest,
+    brief: () => { const pf = portfolio(); if (pf) return { value: euro(pf.value), sub: `${sPct(pf.gainPct)} sul versato`, line: `${euro(pf.value)}, ${sPct(pf.gainPct)} sul versato` };
+      const net = investStats(state.txs).net; return { value: euro(net), sub: 'versati finora', line: `${euro(net)} versati finora` }; } },
+];
+const sectionById = (id) => SECTIONS.find((s) => s.id === id);
+// Ordine e sezioni spente stanno in meta.ui; una sezione nuova, che lì non c'è, va in fondo accesa.
+function sectionOrder() {
+  const order = state.meta.ui.order || [];
+  const pos = (s) => { const i = order.indexOf(s.id); return i < 0 ? order.length + SECTIONS.indexOf(s) : i; };
+  return SECTIONS.slice().sort((a, b) => pos(a) - pos(b));
+}
+const isOn = (s) => !(state.meta.ui.off || []).includes(s.id);
+const activeSections = () => sectionOrder().filter(isOn);
+async function saveUi(change) {
+  state.meta.ui = { ...state.meta.ui, ...change, updatedAt: new Date().toISOString() };
+  await db.setMeta('ui', state.meta.ui);
+  render();
+}
+const setSection = (s, on) => saveUi({ off: on ? (state.meta.ui.off || []).filter((x) => x !== s.id) : [...(state.meta.ui.off || []), s.id] });
+function moveSection(s, step) {
+  const ids = sectionOrder().map((x) => x.id), i = ids.indexOf(s.id), j = i + step;
+  if (j < 0 || j >= ids.length) return;
+  [ids[i], ids[j]] = [ids[j], ids[i]];
+  saveUi({ order: ids });
+}
+
+// ---------- Navigazione ----------
+const CORE = [{ id: 'home', name: 'Home', icon: 'home' }, { id: 'movimenti', name: 'Movimenti', icon: 'list' }, { id: 'sezioni', name: 'Sezioni', icon: 'grid' }, { id: 'documenti', name: 'Documenti', icon: 'doc' }];
+const VIEWS = { home: renderHome, movimenti: renderList, sezioni: renderSections, documenti: renderDocs, impostazioni: renderSettings };
+// Indirizzi delle versioni precedenti: scorciatoie, notifiche e start_url del manifest continuano a funzionare.
+const OLD = { overview: 'home', phases: 'risparmi', invest: 'investimenti', list: 'movimenti', data: 'documenti', import: 'documenti', rules: 'impostazioni' };
+const routeOf = (view, arg) => (arg ? `${view}/${encodeURIComponent(arg)}` : view);
+const currentRoute = () => routeOf(state.view, state.arg);
+const depth = (route) => (route === 'home' ? 0 : route.includes('/') ? 3 : ['movimenti', 'sezioni', 'documenti'].includes(route) ? 1 : 2);
+const scrolls = new Map();
+
+function parseRoute(text) {
+  const [raw, arg = ''] = text.split('/');
+  const view = OLD[raw] || raw;
+  if (!VIEWS[view] && !sectionById(view)) return { view: 'home', arg: '' };
+  let id = '';
+  try { id = decodeURIComponent(arg); } catch { /* indirizzo scritto male: si apre la pagina senza dettaglio */ }
+  return { view, arg: id };
+}
+
+// Il tasto Indietro torna alla schermata da cui sei arrivato e, dalla Home, chiude l'app. Passando tra schermate dello
+// stesso livello la cronologia non cresce.
+function go(route) {
+  const from = currentRoute();
+  if (route !== from) {
+    scrolls.set(from, window.scrollY);
+    const trail = history.state?.trail || [from], at = trail.lastIndexOf(route, trail.length - 2);
+    if (at >= 0 && trail.length > 1) history.go(at - trail.length + 1);
+    else if (depth(route) > depth(from)) history.pushState({ trail: [...trail, route] }, '', `#${route}`);
+    else history.replaceState({ trail: [...trail.slice(0, -1), route] }, '', `#${route}`);
+  }
+  show(route, 0);
+}
+function show(route, top) {
+  const before = state.view;
+  Object.assign(state, parseRoute(route));
+  if (before !== state.view) {
+    state.sorting = false;
+    if (state.view === 'documenti') { state.docKind = ''; state.docAll = false; if (!state.pendingUploads?.length) state.report = null; }
+  }
+  render();
+  window.scrollTo(0, top);
+  $('#main').focus({ preventScroll: true });
+}
+function goBack(fallback) { if ((history.state?.trail || []).length > 1) history.back(); else go(fallback); }
+
+const toList = (filter = {}) => { state.filter = { q: '', category: '', only: '', ...filter }; state.listLimit = 150; go('movimenti'); };
+const toCategory = (name) => toList(name === UNCATEGORIZED ? { only: 'uncat' } : { category: name });
+const toSettings = (id) => { state.open.add(id); go('impostazioni'); requestAnimationFrame(() => document.getElementById(id)?.scrollIntoView({ block: 'start' })); };
+async function syncNow() {
+  const cfg = state.meta.drive;
+  if (!cfg.clientId || !drive.folderIdFrom(cfg.folder)) { toast('Prima collega la cartella Google Drive.'); toSettings('drive'); return; }
+  if (state.view !== 'documenti') go('documenti');
+  await syncDrive();
+}
+
+// Menu: a sinistra sul computer, in basso sul telefono.
+function renderMenus() {
+  const inSection = !!sectionById(state.view);
+  const todo = uncategorized().length;
+  const item = (id, name, lead, badge, act = () => go(id)) => h('button', { class: `side-item ${state.view === id ? 'on' : ''}`, 'aria-current': state.view === id ? 'page' : null, onclick: act }, h('span', { class: 'side-icon' }, lead), h('span', { class: 'side-name' }, name), badge || null);
+  const last = state.meta.drive.lastSync;
+  const when = last ? (last.slice(0, 10) === new Date().toISOString().slice(0, 10) ? `Aggiornato alle ${new Date(last).toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' })}` : `Aggiornato il ${longDate(last.slice(0, 10)).replace(/ \d{4}$/, '')}`) : 'Sincronizza Drive';
+  $('#side').replaceChildren(
+    h('span', { class: 'logo' }, 'Finanze'),
+    h('nav', { 'aria-label': 'Principale' },
+      ...CORE.filter((c) => c.id !== 'sezioni').map((c) => item(c.id, c.name, icon(c.icon), c.id === 'movimenti' && todo ? h('span', { class: 'badge' }, String(todo)) : null)),
+      h('span', { class: 'side-title' }, 'Sezioni'),
+      ...activeSections().map((s) => item(s.id, s.name, tile(s.id, s.id, 'sm')))),
+    item('sezioni', 'Gestisci sezioni', icon('plus', 20)),
+    h('span', { class: 'side-space' }),
+    item('', when, icon('sync', 20), null, syncNow),
+    item('impostazioni', 'Impostazioni', icon('settings', 20)));
+  $('#tabs').replaceChildren(...CORE.map((c) => {
+    const on = state.view === c.id || (c.id === 'sezioni' && inSection);
+    return h('button', { class: `tab ${on ? 'on' : ''}`, 'aria-current': on ? 'page' : null, onclick: () => go(c.id) },
+      h('span', { class: 'tab-icon' }, icon(c.icon), c.id === 'movimenti' && todo ? h('span', { class: 'dot', role: 'img', 'aria-label': `${todo} da sistemare` }) : null), c.name);
+  }));
+}
+
+function header(name, { back, period = true, actions = [] } = {}) {
+  return h('header', { class: 'head' },
+    back ? h('button', { class: 'icon-btn back', 'aria-label': 'Indietro', onclick: () => goBack(back) }, icon('left')) : null,
+    h('h1', {}, name),
+    period && state.txs.length ? periodPill() : null, ...actions);
+}
+
+// ---------- Disegno ----------
 function render() {
   refreshSplit();
-  document.querySelectorAll('.tab').forEach((b) => b.classList.toggle('active', b.dataset.view === state.view));
+  state.cache = new Map();
+  state.period = state.period || (state.txs.length ? defaultPeriod() : null);
+  state.after = [];
+  renderMenus();
   const main = $('#main');
   main.replaceChildren();
-  const views = { overview: renderOverview, phases: renderPhases, invest: renderInvest, list: renderList, data: (m) => { renderImport(m); renderRules(m); } };
-  (views[state.view] || renderOverview)(main);
-  main.focus({ preventScroll: true });
+  main.className = `view-${state.view}`;
+  const section = sectionById(state.view);
+  document.title = section ? `${section.name}, Finanze` : state.view === 'home' ? 'Finanze' : `${CORE.find((c) => c.id === state.view)?.name || 'Impostazioni'}, Finanze`;
+  if (section) {
+    if (state.arg && section.id === 'viaggi') renderTrip(main);
+    else { main.append(header(section.name, { back: 'sezioni' })); if (state.txs.length || section.id === 'viaggi') section.draw(main); else emptyState(main); }
+  } else VIEWS[state.view](main);
+  // I grafici si disegnano quando i riquadri hanno una larghezza.
+  const after = state.after; state.after = null;
+  after.forEach((f) => f());
 }
+const onMount = (fn) => (state.after ? state.after.push(fn) : requestAnimationFrame(fn));
+function chart(draw) { const box = h('div', { class: 'chart' }); onMount(() => draw(box)); return box; }
 
 function emptyState(main) {
-  main.append(
-    h('section', { class: 'card empty' },
-      h('h2', {}, 'Nessun movimento ancora'),
-      h('p', {}, 'Importa il file storico preparato da Claude oppure un Excel scaricato dall\'app Intesa Sanpaolo.'),
-      h('button', { class: 'btn primary', onclick: () => go('data') }, 'Vai a Importa')));
+  main.append(card('empty', h('h2', {}, 'Cominciamo dai tuoi documenti'),
+    h('p', { class: 'muted' }, 'Carica gli estratti conto PDF di Intesa Sanpaolo, oppure un backup fatto su un altro dispositivo. Restano solo qui.'),
+    uploadButton()));
 }
 
-function periodSelect() {
-  const b = dataBounds(state.txs);
-  const years = [];
-  if (b) for (let y = Number(b.max.slice(0, 4)); y >= Number(b.min.slice(0, 4)); y--) years.push(y);
-  const sel = h('select', { class: 'select', 'aria-label': 'Periodo', onchange: (e) => { state.period = e.target.value; render(); } },
-    h('option', { value: 'all' }, 'Tutto lo storico'),
-    h('option', { value: '12m' }, 'Ultimi 12 mesi'),
-    state.phases.length ? h('optgroup', { label: 'Fasi' }, ...state.phases.slice().sort((a, b) => (a.start < b.start ? -1 : 1)).map((p) => h('option', { value: `p:${p.id}` }, p.name))) : null,
-    h('optgroup', { label: 'Anni' }, ...years.map((y) => h('option', { value: `y:${y}` }, String(y)))));
-  sel.value = state.period;
-  return sel;
+// Spiegazioni lunghe: dietro una riga da toccare.
+function note(text, label = 'Come si legge') {
+  if (text.length <= 100) return h('p', { class: 'muted small' }, text);
+  return h('details', { class: 'note' }, h('summary', {}, label), h('p', { class: 'muted small' }, text));
 }
-
-function statTile(label, value, sub) {
-  return h('div', { class: 'tile' }, h('div', { class: 'tile-label' }, label), h('div', { class: 'tile-value' }, value), sub ? h('div', { class: 'tile-sub' }, sub) : null);
-}
-
-// Spiegazioni lunghe: sul telefono stanno dietro una riga da toccare, sul PC si leggono subito.
-function note(text, label = 'Come funziona') {
-  if (text.length <= 100) return h('p', { class: 'muted' }, text);
-  if (window.matchMedia('(min-width: 720px)').matches) return h('p', { class: 'muted' }, text);
-  return h('details', { class: 'note' }, h('summary', {}, label), h('p', { class: 'muted' }, text));
-}
-
-function legend(items) {
-  return h('div', { class: 'legend' }, ...items.map((i) => h('span', { class: 'legend-item' }, h('span', { class: 'legend-key', style: `background:${i.color}` }), i.name)));
-}
-
-function chartCard(title, subtitle, legendItems, drawFn) {
-  const box = h('div', { class: 'chart' });
-  const card = h('section', { class: 'card' }, h('h2', {}, title), subtitle ? note(subtitle, 'Come si legge') : null, legendItems ? legend(legendItems) : null, box);
-  requestAnimationFrame(() => drawFn(box));
-  card._draw = () => drawFn(box);
-  return card;
-}
-
-function renderOverview(main) {
-  if (!state.txs.length) return emptyState(main);
-  const { from, to } = periodRange();
-  const s = summarize(state.stat, from, to);
-  const series = monthlySeries(state.stat, from, to);
-  main.append(h('div', { class: 'filters' }, periodSelect()));
-  const dcfg = state.meta.drive;
-  if (dcfg.clientId && dcfg.folder && (!dcfg.lastSync || Date.now() - Date.parse(dcfg.lastSync) > 7 * 86400000)) {
-    main.append(h('button', { class: 'banner', onclick: async () => { go('data'); await syncDrive(); } }, 'Controlla se ci sono estratti conto nuovi su Drive', h('span', { 'aria-hidden': 'true' }, ' ↻')));
+const MONTH_LETTERS = 'GFMAMGLASOND';
+/** Barre mese per mese; se i mesi sono più di 14, media al mese anno per anno. rows: [{month, values: [...]}] */
+function monthBars(rows, names, { label, height = 170, extraTip } = {}) {
+  let labels, titles, values = rows.map((r) => r.values);
+  if (rows.length > 14) {
+    const byYear = new Map();
+    for (const r of rows) { const y = r.month.slice(0, 4); if (!byYear.has(y)) byYear.set(y, []); byYear.get(y).push(r.values); }
+    labels = [...byYear.keys()];
+    titles = labels.map((y) => `${y}, media al mese`);
+    values = [...byYear.values()].map((list) => names.map((_, i) => list.reduce((a, v) => a + v[i], 0) / list.length));
+  } else {
+    const letters = !isWide();
+    labels = rows.map((r) => (letters ? MONTH_LETTERS[Number(r.month.slice(5)) - 1] : monthLabel(r.month).slice(0, 3)));
+    titles = rows.map((r) => monthLabel(r.month));
   }
-  for (const d of expectedDocs().filter((x) => x.status !== 'prossimo')) {
-    main.append(h('button', { class: 'banner', onclick: () => go('data') }, d.text, h('span', { 'aria-hidden': 'true' }, ' →')));
-  }
-  if (s.uncategorized) {
-    main.append(h('button', { class: 'banner', onclick: () => { state.filter = { q: '', category: '', only: 'uncat' }; go('list'); } },
-      `${s.uncategorized} movimenti da categorizzare in questo periodo`, h('span', { 'aria-hidden': 'true' }, ' →')));
-  }
-  const months = s.months || 1;
-  const pac = activePlans();
-  const inc = completeUntil(state.stat);
-  main.append(h('section', { class: 'tiles' },
-    statTile('Retribuzione netta al mese', euro(s.retributionPerMonth), s.salaryMonths ? `stipendi con 13ª e 14ª, compensi e 730, sui ${s.salaryMonths} mesi con stipendio` : 'nessuno stipendio nel periodo'),
-    statTile('Spese al mese', euro(s.spending / months), 'investimenti esclusi'),
-    statTile('Risparmio dal lavoro al mese', euro(s.workSavings / months), 'stipendi e compensi meno spese'),
-    statTile('Tasso di risparmio', pct(s.rate), 'sul reddito da lavoro'),
-    statTile('PAC al mese', euro(pac.monthly), pac.list.length ? `${pac.list.length} piani attivi; una tantum: ${euro(s.investedOneOff)} nel periodo` : `una tantum: ${euro(s.investedOneOff)} nel periodo`),
-    statTile('Entrate straordinarie', euro(s.extra), 'aiuti di famiglia, rimborsi, altro: fuori dal tasso')));
-  if (inc.excluded.length) {
-    main.append(h('p', { class: 'muted small' }, `${inc.excluded.map(monthLabel).join(', ')} non ${inc.excluded.length === 1 ? 'è' : 'sono'} nelle medie e nei grafici: lo stipendio di quel mese non è ancora arrivato.`));
-  }
-
-  main.append(houseTripsCard(from, to));
-
-  const css = getComputedStyle(document.documentElement);
-  const c1 = css.getPropertyValue('--series-1').trim();
-  const c2 = css.getPropertyValue('--series-2').trim();
-  const c3 = css.getPropertyValue('--series-3').trim();
-  const c4 = css.getPropertyValue('--series-4').trim();
-  const bands = phaseBands();
-  const ms = series.map((r) => r.month);
-  main.append(chartCard('Entrate, spese e investimenti per mese', 'Stipendi per mese di competenza. I picchi gialli sono soldi arrivati da fuori (famiglia, rimborsi), quelli verdi i soldi spostati in investimenti.',
-    [{ name: 'Stipendio e compensi', color: c1 }, { name: 'Spese', color: c2 }, { name: 'Investimenti', color: c3 }, { name: 'Entrate straordinarie', color: c4 }],
-    (box) => lineChart(box, { months: ms, bands, label: 'Entrate, spese e investimenti per mese', series: [
-      { name: 'Stipendio e compensi', color: c1, values: series.map((r) => r.work) },
-      { name: 'Spese', color: c2, values: series.map((r) => r.spending) },
-      { name: 'Investimenti', color: c3, values: series.map((r) => r.invested) },
-      { name: 'Entrate straordinarie', color: c4, values: series.map((r) => r.extra) }] })));
-  main.append(salaryCard(from, to, c1));
-  main.append(payslipCard(from, to) || '');
-  main.append(compareCard() || '');
-  main.append(chartCard('Risparmio accumulato', 'Entrate meno spese dall\'inizio del periodo, e la parte spostata in investimenti (importi versati, non il valore di mercato).',
-    [{ name: 'Risparmio totale', color: c1 }, { name: 'Di cui investito', color: c3 }],
-    (box) => lineChart(box, { months: ms, bands, label: 'Risparmio accumulato e parte investita', series: [
-      { name: 'Risparmio totale', color: c1, values: series.map((r) => r.cumulative) },
-      { name: 'Di cui investito', color: c3, area: true, values: series.map((r) => r.cumInvested) }],
-      extraTip: (i) => [{ name: 'Rimasto sul conto', value: euro(series[i].cumLiquid) }] })));
-  const cats = s.byCategory.filter((c) => c.total > 0.5);
-  main.append(chartCard('Dove vanno i soldi', 'Spesa media al mese per categoria. Tocca una barra per vedere i movimenti.', null,
-    (box) => hBarChart(box, {
-      label: 'Spesa media mensile per categoria', color: c2,
-      items: cats.map((c) => ({ label: c.name, value: c.perMonth, detail: `al mese · ${euro(c.total)} in totale`, color: c.name === UNCATEGORIZED ? 'var(--axis)' : undefined })),
-      onClick: (it) => { state.filter = { q: '', category: it.label === UNCATEGORIZED ? '' : it.label, only: it.label === UNCATEGORIZED ? 'uncat' : '' }; go('list'); },
-    })));
+  return chart((box) => barChart(box, { labels, titles, label, height, extraTip: rows.length > 14 ? null : extraTip, series: names.map((s, i) => ({ ...s, values: values.map((v) => v[i]) })) }));
 }
-
-// Quanto costano casa e viaggi nel periodo scelto: la tua quota delle spese divise più quello che hai pagato solo tu.
-function houseTripsCard(from, to) {
-  const rec = state.split || { txs: state.txs, items: [], links: new Map() };
-  const x = houseAndTrips(rec, from, to);
-  const line = (label, value, sub) => h('div', { class: 'cmp-line' }, h('span', {}, label, sub ? h('span', { class: 'muted small' }, ` · ${sub}`) : null), h('strong', {}, euro(value)));
-  const toList = (category) => () => { state.filter = { q: '', category, only: '' }; go('list'); };
-  const { house, trips } = x;
-  const block = (title, total, sub, ...rest) => h('div', { class: 'job' }, h('div', { class: 'cmp-head' }, h('span', { class: 'job-name' }, title)),
-    h('div', { class: 'cmp-big' }, euro(total), sub ? h('span', { class: 'muted small' }, ` ${sub}`) : null), ...rest);
-  return h('section', { class: 'card', id: 'house-trips' },
-    h('h2', {}, 'Casa e viaggi'),
-    note(state.split
-      ? 'Nel periodo scelto: la tua quota delle spese divise su Splitwise, chiunque le abbia pagate, più quello che hai pagato solo tu dal conto. I pareggi non contano. Comprende anche i gruppi di mesi senza estratto conto.'
-      : 'Per ora solo quello che è uscito dal conto. Importa i gruppi di Splitwise nella scheda Dati per vedere la tua quota.'),
-    h('div', { class: 'job-list' },
-      block('Casa', house.total, house.months > 1 ? `circa ${euro(house.total / house.months)} al mese, nei ${house.months} mesi con spese di casa` : house.total ? '' : 'nessuna spesa nel periodo',
-        ...house.lines.filter((l) => l.entries.length && Math.abs(l.total) > 0.5).map(houseRow),
-        Math.abs(house.food) > 0.5 ? foodRow(house, toList('Spesa alimentare')) : null,
-        house.homes.length > 1 ? h('details', { class: 'trip' }, h('summary', {}, h('span', { class: 'trip-name' }, 'Divise per gruppo')),
-          ...house.homes.map((x) => line(x.name || 'Solo dal conto', x.value))) : null),
-      block('Viaggi', trips.total, trips.list.length || trips.other ? '' : 'nessun viaggio nel periodo',
-        ...trips.list.map(tripRow),
-        Math.abs(trips.other) > 0.5 ? h('details', {}, h('summary', {}, `Altri viaggi, dal conto: ${euro(trips.other)}`),
-          ...trips.otherMonths.map(([m, v]) => line(monthLabel(m), v)),
-          h('button', { class: 'btn small', onclick: toList('Viaggi') }, 'Vedi i movimenti')) : null)));
-}
-
-// Importi mese per mese, disegnati alla prima apertura: da chiuso il riquadro non ha larghezza.
-function monthlyChart(box, label, byMonth) {
+const barsTitle = (rows) => (rows.length > 14 ? 'Media al mese, anno per anno' : 'Mese per mese');
+// Tutti i mesi tra il primo e l'ultimo, anche quelli a zero.
+function filled(byMonth) {
   const have = [...byMonth.keys()].sort();
-  if (have.length < 3) return () => {};
-  const months = monthRange(have[0], have.at(-1));
-  const chart = h('div', { class: 'chart' });
-  box.append(chart);
-  let done = false;
-  return () => {
-    if (done || !box.open) return;
-    done = true;
-    const color = getComputedStyle(document.documentElement).getPropertyValue('--series-1').trim();
-    requestAnimationFrame(() => lineChart(chart, { months, height: 170, label: `${label}, mese per mese`, series: [{ name: label, color, values: months.map((m) => byMonth.get(m) || 0) }] }));
-  };
+  return have.length ? monthRange(have[0], have.at(-1)).map((m) => ({ month: m, values: [byMonth.get(m) || 0] })) : [];
 }
-const partRow = (c, top) => h('div', { class: 'trip-cat' }, h('span', { 'aria-hidden': 'true' }, c.icon), h('span', {}, c.name),
-  h('span', { class: 'trip-bar', 'aria-hidden': 'true' }, h('i', { style: `width:${Math.max(0, c.value / top * 100).toFixed(0)}%` })), h('strong', {}, euro(c.value)));
-const zoomHead = (name, sub, total) => h('summary', {}, h('span', { class: 'trip-name' }, name, sub ? h('span', { class: 'muted small' }, sub) : null), h('strong', {}, euro(total)));
 
+// ---------- Home ----------
+function renderHome(main) {
+  main.append(header('Home', { actions: [h('button', { class: 'icon-btn only-phone', 'aria-label': 'Impostazioni', onclick: () => go('impostazioni') }, icon('settings'))] }));
+  if (!state.txs.length) return emptyState(main);
+  const s = totals();
+  const max = Math.max(s.work, s.spending, 1);
+  const heroBar = (name, value, cls) => h('div', { class: 'hero-row' }, h('div', { class: 'hero-line' }, h('span', { class: 'hero-sub' }, name), h('strong', {}, euro(value))), h('span', { class: `hero-bar ${cls}`, style: `width:${Math.max(1, value / max * 100).toFixed(1)}%` }));
+  const hero = h('section', { class: 'hero' },
+    h('div', { class: 'hero-top' }, h('span', { class: 'hero-sub' }, `Risparmiato ${inThePeriod()}`), h('span', { class: 'hero-value' }, euro(s.workSavings)),
+      h('span', { class: 'hero-sub' }, s.rate == null ? 'nessuno stipendio nel periodo' : s.rate < 0 ? 'hai speso più di quello che hai guadagnato' : `${pct(s.rate)} di quello che hai guadagnato`)),
+    h('div', { class: 'hero-bars' }, heroBar('Entrate da lavoro', s.work, 'in'), heroBar('Spese', s.spending, 'out')));
+
+  const rows = series().map((r) => ({ month: r.month, values: [r.work, r.spending] }));
+  const names = [{ name: 'Entrate da lavoro', color: COLORS.income }, { name: 'Spese', color: COLORS.spend }];
+  const inc = completeUntil(state.stat).excluded.filter((m) => inPeriod({ date: `${m}-15` }, periodRange().from, periodRange().to));
+  const months = card('home-months', title(barsTitle(rows), sectionById('risparmi') && isOn(sectionById('risparmi')) ? link('Risparmi', () => go('risparmi')) : null),
+    rows.length ? monthBars(rows, names, { label: 'Entrate da lavoro e spese, mese per mese', height: isWide() ? 220 : 150, extraTip: (i) => [{ name: 'risparmiati', value: euro(rows[i].values[0] - rows[i].values[1]) }] }) : h('p', { class: 'muted' }, 'Nessun mese completo nel periodo.'),
+    legend(names),
+    inc.length ? source(`${cap(inc.map(monthLabel).join(', '))} non ${inc.length === 1 ? 'conta' : 'contano'} ancora: manca lo stipendio.`) : null);
+
+  const minis = h('div', { class: 'minis' }, ...activeSections().filter((x) => x.inHome !== false).map((x) => {
+    const b = x.brief();
+    return h('button', { class: 'mini', onclick: () => go(x.id) }, h('span', { class: 'mini-head' }, tile(x.id, x.id, 'sm'), x.name), h('span', { class: 'mini-value' }, b.value), h('span', { class: 'row-sub' }, b.sub));
+  }));
+
+  const cats = s.byCategory.filter((c) => c.total > 0.5), top = cats[0]?.total || 1;
+  const catRow = (c) => { const look = categoryLook(c.name === UNCATEGORIZED ? '' : c.name, 'spesa');
+    return row({ look, name: c.name, value: euro(c.total), valueSub: s.months > 1 ? `${euro(c.perMonth)} al mese` : null, share: c.total / top, color: `var(--k-${look[1]})`, onclick: () => toCategory(c.name) }); };
+  const where = card('home-cats', title('Dove vanno i soldi', link('Movimenti', () => toList())), h('div', { class: 'rows' }, ...cats.slice(0, 6).map(catRow)));
+  if (cats.length > 6) {
+    const more = h('button', { class: 'btn soft', onclick: () => { more.previousSibling.append(...cats.slice(6).map(catRow)); more.remove(); } }, `Mostra le altre ${cats.length - 6}`);
+    where.append(more);
+  }
+
+  const things = todoList();
+  const todo = h('section', { class: `card home-todo ${things.length ? '' : 'none'}` }, title('Da sistemare'), things.length ? h('div', { class: 'notices' }, ...things) : h('p', { class: 'muted' }, 'Tutto a posto.'));
+  const latest = state.stat.filter((t) => !t.virtual).sort((a, b) => (a.date < b.date ? 1 : -1)).slice(0, 4);
+  const last = card('home-last', title('Ultimi movimenti', link('Tutti', () => toList())), h('div', { class: 'rows' }, ...latest.map((t) => txRow(t, { withDate: true }))));
+  main.append(h('div', { class: 'home' }, hero, months, minis, where, h('div', { class: 'home-side' }, todo, last)));
+}
+
+// Le cose che aspettano te, ognuna porta dove si sistema.
+function todoList() {
+  const out = [], n = uncategorized().length, cfg = state.meta.drive;
+  if (n) out.push(notice(`${plural(n, 'movimento', 'movimenti')} da sistemare`, () => toList({ only: 'uncat' })));
+  for (const d of expectedDocs().filter((x) => x.status !== 'prossimo')) out.push(notice(`${d.label} al ${fmtDate(d.periodEnd)} da caricare`, () => go('documenti')));
+  if (toCheck().length && isOn(sectionById('investimenti'))) out.push(notice(toCheck().length === 1 ? 'Un bonifico grande da controllare' : `${toCheck().length} bonifici grandi da controllare`, () => { go('investimenti'); document.getElementById('invest-check')?.scrollIntoView(); }));
+  if (state.meta.splitwise.groups.length && !state.meta.splitwise.me) out.push(notice('Scegli chi sei su Splitwise', () => toSettings('splitwise')));
+  if (cfg.clientId && cfg.folder && (!cfg.lastSync || Date.now() - Date.parse(cfg.lastSync) > 7 * 86400000)) out.push(notice('Cerca documenti nuovi su Drive', syncNow));
+  return out;
+}
+
+// ---------- Movimenti ----------
+const niceCase = (s) => s.toLowerCase().replace(/(^|[\s'.&-])\p{L}/gu, (c) => c.toUpperCase());
+// Le causali della banca dicono "Pagamento effettuato su POS": al loro posto il negozio o la persona.
+function txName(t) {
+  const op = normText(t.op || '').trim();
+  if (/^(PAGAMENT[OI]|BONIFICO|ADDEBITO|ACCREDITO|DISPOSIZIONE|SDD|STORNO)\b/.test(op)) { const k = suggestKeyword(t); if (k && /\p{L}{3}/u.test(k)) return niceCase(k); }
+  return t.op || t.details || '(senza descrizione)';
+}
+const isTx = (t) => state.txs.find((x) => x.id === t.id) || t; // la versione nei totali può avere un'altra categoria: si lavora sul movimento salvato
+const lookOf = (t) => categoryLook(t.category, categoryKind(t.category, t.amount));
+const shortDay = (d) => { const s = longDate(d).split(' '); return `${s[0]} ${s[1].slice(0, 3)}`; };
+function openTx(t) {
+  if (t.virtual) { toast('Rettifica calcolata da Splitwise: porta la spesa alla tua quota.'); return; }
+  if (isWide() && state.view === 'movimenti') { state.selected = t.id; render(); } else txDialog(isTx(t));
+}
+function txExtra(t) {
+  const l = state.split?.links.get(t.id);
+  return t.virtual ? `quota Splitwise, ${t.details}` : l ? (l.role === 'pareggio' ? 'pareggio Splitwise' : 'divisa su Splitwise') : '';
+}
+function txRow(t, { withDate = false } = {}) {
+  const amount = `${t.amount > 0 ? '+' : ''}${euro(t.amount, 2)}`;
+  return row({ look: lookOf(t), name: txName(t), sub: [withDate ? shortDay(t.date) : null, t.category || 'Senza categoria', txExtra(t)].filter(Boolean).join(' · '), value: amount, valueClass: t.amount > 0 ? 'good' : '', onclick: () => openTx(t) });
+}
+
+// Le rettifiche di Splitwise si vedono solo filtrando per categoria, così la somma torna con la Home.
+// "Da sistemare" ignora il periodo: è una lista di cose da fare, non un riepilogo.
+function filteredTxs() {
+  const { q, category, only } = state.filter;
+  const needle = q.trim() ? normText(q).trim() : '';
+  const { from, to } = periodRange();
+  return state.stat.filter((t) => {
+    if (t.virtual && !category) return false;
+    if (only === 'uncat') { if (t.category) return false; } else if (!inPeriod(t, from, to)) return false;
+    if (only && only !== 'uncat' && categoryKind(t.category, t.amount) !== only) return false;
+    if (category && t.category !== category) return false;
+    return !needle || normText(`${t.op} ${t.details} ${t.category || ''} ${t.note || ''}`).includes(needle);
+  }).sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
+}
+
+function renderList(main) {
+  main.append(header('Movimenti'));
+  if (!state.txs.length) return emptyState(main);
+  const wide = isWide(), f = state.filter, todo = uncategorized();
+  const search = h('input', { type: 'search', placeholder: 'Cerca un movimento', value: f.q, 'aria-label': 'Cerca un movimento' });
+  search.addEventListener('input', () => { f.q = search.value; state.listLimit = 150; draw(); });
+  const chip = (text, on, act, extra) => h('button', { class: `chip ${on ? 'on' : ''}`, 'aria-pressed': String(on), onclick: act }, text, extra || null);
+  const set = (only) => () => { f.only = only; state.listLimit = 150; render(); };
+  const kinds = { entrata: 'Entrate', spesa: 'Spese', investimento: 'Investimenti' };
+  const more = !!f.category || f.only === 'investimento' || (!wide && !!kinds[f.only]);
+  const chips = h('div', { class: 'chips' },
+    chip('Tutti', !f.only && !f.category, () => { f.category = ''; set('')(); }),
+    todo.length || f.only === 'uncat' ? chip(`Da sistemare ${todo.length}`, f.only === 'uncat', set(f.only === 'uncat' ? '' : 'uncat')) : null,
+    wide ? chip('Entrate', f.only === 'entrata', set(f.only === 'entrata' ? '' : 'entrata')) : null,
+    wide ? chip('Spese', f.only === 'spesa', set(f.only === 'spesa' ? '' : 'spesa')) : null,
+    chip([f.category, wide && f.only !== 'investimento' ? null : kinds[f.only]].filter(Boolean).join(', ') || 'Filtri', more, filterSheet));
+  const box = h('div', { class: 'tx-list' }), summary = h('p', { class: 'muted small list-sum' });
+  const list = wide ? card('tx-table', summary, box) : h('div', {}, summary, box);
+  const quick = !wide && todo.length && !f.q && !f.category && (!f.only || f.only === 'uncat') ? quickCard(todo) : null;
+  main.append(h('div', { class: 'list-top' }, h('label', { class: 'search' }, icon('search', 20), search), chips));
+  const side = h('div', { class: 'list-side' });
+  main.append(wide ? h('div', { class: 'list-cols' }, list, side) : h('div', { class: 'stack' }, quick, list));
+  let current = null;
+  if (wide) {
+    const items = filteredTxs().filter((t) => !t.virtual);
+    const pick = items.find((t) => t.id === state.selected) || (f.only !== 'uncat' && todo.find((t) => items.includes(t))) || items[0];
+    current = pick?.id;
+    if (pick) side.append(txPanel(isTx(pick)));
+    side.append(monthSoFar() || '');
+  }
+
+  function draw() {
+    const items = filteredTxs();
+    const tot = items.reduce((s, t) => s + t.amount, 0);
+    summary.textContent = `${plural(items.length, 'movimento', 'movimenti')}${f.only === 'uncat' ? ' in tutto lo storico' : ''} · saldo ${euro(tot, 2)}`;
+    box.replaceChildren();
+    if (!items.length) box.append(h('p', { class: 'muted' }, f.only === 'uncat' ? 'Niente da sistemare.' : 'Nessun movimento con questi filtri.'));
+    const shown = items.slice(0, state.listLimit);
+    if (wide && items.length) {
+      box.append(h('div', { class: 'tx-head', 'aria-hidden': 'true' }, h('span', {}, 'Movimento'), h('span', {}, 'Data'), h('span', {}, 'Categoria'), h('span', { class: 'end' }, 'Importo')),
+        ...shown.map((t) => h('button', { class: `tx-line ${t.id === current ? 'on' : ''}`, onclick: () => openTx(t) },
+          h('span', { class: 'tx-name' }, tile(...lookOf(t), 'sm'), h('span', {}, txName(t))), h('span', {}, `${shortDay(t.date)}${f.only === 'uncat' || !state.period?.startsWith('y:') ? ` ${t.date.slice(0, 4)}` : ''}`),
+          h('span', { class: t.category ? '' : 'warn strong' }, t.category || 'Da scegliere', txExtra(t) ? h('span', { class: 'muted small' }, ` · ${txExtra(t)}`) : null),
+          h('span', { class: `end ${t.amount > 0 ? 'good strong' : ''}` }, `${t.amount > 0 ? '+' : ''}${euro(t.amount, 2)}`))));
+    } else {
+      let day = '', group;
+      const thisYear = new Date().toISOString().slice(0, 4);
+      for (const t of shown) {
+        if (t.date !== day) {
+          day = t.date;
+          const name = new Date(`${day}T12:00:00`).toLocaleDateString('it-IT', { weekday: 'long', day: 'numeric', month: 'long', ...(day.startsWith(thisYear) ? {} : { year: 'numeric' }) });
+          group = h('div', { class: 'card rows' });
+          box.append(h('h2', { class: 'day' }, cap(name)), group);
+        }
+        group.append(txRow(t));
+      }
+    }
+    if (items.length > state.listLimit) box.append(h('button', { class: 'btn soft wide-btn', onclick: () => { state.listLimit += 300; draw(); } }, `Mostra altri (${items.length - state.listLimit})`));
+  }
+  draw();
+}
+
+function filterSheet() {
+  const f = state.filter;
+  const kind = h('select', { class: 'select' }, ...[['', 'Entrate e uscite'], ['entrata', 'Solo entrate'], ['spesa', 'Solo spese'], ['investimento', 'Solo investimenti']].map(([v, l]) => h('option', { value: v }, l)));
+  kind.value = f.only === 'uncat' ? '' : f.only;
+  const cat = h('select', { class: 'select' }, h('option', { value: '' }, 'Tutte le categorie'),
+    ...Object.keys(KIND_LABELS).map((k) => h('optgroup', { label: KIND_LABELS[k] }, ...CATEGORIES.filter((c) => c.kind === k).map((c) => h('option', { value: c.name }, c.name)))));
+  cat.value = f.category;
+  const apply = (only, category) => { Object.assign(f, { only, category }); state.listLimit = 150; closeDialog(); render(); };
+  openSheet('Filtri', h('div', { class: 'form' }, h('label', {}, 'Tipo', kind), h('label', {}, 'Categoria', cat),
+    h('div', { class: 'btn-row' }, h('button', { class: 'btn primary', onclick: () => apply(kind.value, cat.value) }, 'Mostra'), h('button', { class: 'btn soft', onclick: () => apply('', '') }, 'Togli i filtri'))));
+}
+
+// Categoria probabile di un movimento nuovo: quella che hai dato ai movimenti con le stesse parole.
+function likelyCategory(t) {
+  const words = (x) => [...new Set(normText(`${x.op} ${x.details}`).split(/[^A-Z]+/).filter((w) => w.length > 3))];
+  const index = memo('words', () => {
+    const map = new Map();
+    for (const x of state.txs) if (x.category) for (const w of words(x)) { if (!map.has(w)) map.set(w, new Map()); const m = map.get(w); m.set(x.category, (m.get(x.category) || 0) + 1); }
+    return map;
+  });
+  const score = new Map(); let sum = 0;
+  for (const w of words(t)) {
+    const m = index.get(w), n = m ? [...m.values()].reduce((a, b) => a + b, 0) : 0;
+    if (!n) continue;
+    const weight = Math.log((state.txs.length + 1) / n); // le parole che stanno ovunque ("pagamento", "carta") pesano poco
+    for (const [c, k] of m) if ((categoryKind(c, t.amount) === 'entrata') === (t.amount > 0)) { score.set(c, (score.get(c) || 0) + weight * k / n); sum += weight * k / n; }
+  }
+  const best = [...score].sort((a, b) => b[1] - a[1])[0];
+  return best && best[1] >= sum * 0.6 ? best[0] : null;
+}
+const goodKeyword = (kw) => /\p{L}{4}/u.test(kw); // due o tre lettere prenderebbero dentro movimenti che non c'entrano
+const ruleCheck = (t) => {
+  const kw = goodKeyword(suggestKeyword(t)) ? suggestKeyword(t) : '';
+  const box = h('input', { type: 'checkbox', checked: !!kw, disabled: !kw });
+  return { on: () => box.checked, el: kw ? h('label', { class: 'check' }, box, h('span', {}, 'Fai così anche la prossima volta', h('span', { class: 'muted small block' }, `per i movimenti con “${kw}”`))) : null };
+};
+
+// Un movimento alla volta, da sistemare con un tocco.
+function quickCard(todo) {
+  const t = isTx(todo.slice().sort((a, b) => (a.date < b.date ? 1 : -1))[0]);
+  const guess = likelyCategory(t), rule = ruleCheck(t);
+  return card('quick', row({ look: ['question', 'warn'], name: txName(t), sub: `${shortDay(t.date)}, senza categoria`, value: `${t.amount > 0 ? '+' : ''}${euro(t.amount, 2)}`, onclick: () => txDialog(t) }),
+    h('div', { class: 'quick-btns' },
+      guess ? h('button', { class: 'btn primary', onclick: () => assign(t, guess, rule.on()) }, `È ${guess}`) : null,
+      h('button', { class: `btn ${guess ? 'soft' : 'primary'}`, onclick: () => txDialog(t) }, guess ? 'Altra categoria' : 'Scegli la categoria')),
+    guess ? rule.el : null);
+}
+function txPanel(t) {
+  const guess = t.category ? null : likelyCategory(t), form = txForm(t, guess);
+  return card('tx-panel', h('h2', {}, txName(t)), big(`${t.amount > 0 ? '+' : ''}${euro(t.amount, 2)}`, longDate(t.date)),
+    guess ? h('p', { class: 'warn small strong' }, `Senza categoria: forse è ${guess}. Controlla e salva.`) : t.category ? null : h('p', { class: 'warn small strong' }, 'Senza categoria: sceglila e salva.'),
+    form.body, h('div', { class: 'btn-row' }, h('button', { class: 'btn primary', onclick: form.save }, 'Salva')));
+}
+function monthSoFar() {
+  const last = monthlySeries(state.stat, null, null, { ignoreIncomplete: true }).at(-1);
+  if (!last) return null;
+  const now = last.month === new Date().toISOString().slice(0, 7);
+  return card('', h('h2', {}, `${cap(monthName(last.month).split(' ')[0])}${now ? ' finora' : ` ${last.month.slice(0, 4)}`}`),
+    h('div', { class: 'fields-in' }, field('Entrate', euro(last.income, 2), 'good'), field('Spese', euro(last.spending, 2)), field('Investiti', euro(last.invested, 2))));
+}
+
+// ---------- Documenti ----------
+const DOC_KINDS = [['estratto', 'Estratti conto', 'Movimenti'], ['busta', 'Buste paga', 'Lavoro'], ['rendiconto', 'Rendiconti titoli', 'Investimenti'], ['splitwise', 'Splitwise', 'Casa, Viaggi']];
+function documents() {
+  const out = [];
+  for (const s of Object.values(state.meta.statements || {})) out.push({ kind: 'estratto', type: 'Estratto conto', name: `Estratto conto al ${fmtDate(s.endDate)}`, used: 'Movimenti', date: s.endDate, state: 'Letto', ok: true });
+  for (const p of Object.values(state.meta.portfolio || {})) out.push({ kind: 'rendiconto', type: 'Rendiconto titoli', name: `Rendiconto titoli al ${fmtDate(p.periodEnd)}`, used: 'Investimenti', date: p.periodEnd, state: 'Letto', ok: true });
+  for (const p of Object.values(state.meta.payslips || {})) out.push({ kind: 'busta', type: 'Busta paga', name: `Busta paga ${p.kind === 'mensile' ? monthName(p.month) : `${p.kind} ${p.month.slice(0, 4)}`}`, sub: p.employer ? cap(employerFolder(p.employer)) : '', used: p.tfrFund || p.pension || p.pensionEmployer ? 'Lavoro, Investimenti' : 'Lavoro', date: `${p.month}-28`, state: p.gross != null ? 'Letta' : 'Solo archiviata', ok: p.gross != null });
+  for (const g of state.meta.splitwise.groups) out.push({ kind: 'splitwise', type: 'Splitwise', name: g.name, used: { casa: 'Casa', viaggio: 'Viaggi', misto: 'Viaggi, Movimenti' }[g.type] || 'Non contato', date: g.exportedAt || g.updatedAt?.slice(0, 10) || span(g).to, state: 'Letto', ok: true });
+  return out.sort((a, b) => (a.date < b.date ? 1 : -1));
+}
+
+function uploadButton() {
+  const input = h('input', { type: 'file', multiple: true, hidden: true, accept: '.pdf,.csv,.xlsx,.xls,.json,application/pdf,text/csv,application/json,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel' });
+  input.addEventListener('change', async () => { const fs = [...input.files]; input.value = ''; if (fs.length) await importFiles(fs); });
+  return h('div', { class: 'upload' }, h('button', { class: 'btn primary large', onclick: () => input.click() }, icon('up', 20), 'Carica documenti'), input);
+}
+// Un solo pulsante per tutto: dal tipo di file si capisce chi lo legge.
+async function importFiles(files) {
+  if (state.view !== 'documenti') go('documenti');
+  const is = (f, re) => re.test(f.name);
+  // Ogni lettore riscrive il resoconto: con file misti si tengono tutti, uno sotto l'altro.
+  const kept = [], keep = () => { const box = $('#import-report'); if (box) { kept.push(...box.childNodes); box.replaceChildren(); } };
+  $('#import-report')?.replaceChildren();
+  const splitwise = [];
+  for (const f of files.filter((x) => is(x, /\.json$/i))) { await importJson(f); keep(); }
+  for (const f of files.filter((x) => is(x, /\.(csv|xlsx?)$/i))) {
+    if (is(f, /\.csv$/i)) { const text = await f.text(); if (isSplitwiseCsv(text)) { splitwise.push({ name: f.name, text }); continue; } }
+    await importExcel(f); keep();
+  }
+  if (splitwise.length) { await importSplitwise(splitwise); keep(); }
+  const rest = files.filter((x) => !is(x, /\.(json|csv|xlsx?)$/i));
+  if (rest.length) { await importPdfs(rest); keep(); }
+  $('#import-report')?.replaceChildren(...kept);
+}
+
+function renderDocs(main) {
+  const cfg = state.meta.drive, folderId = drive.folderIdFrom(cfg.folder), wide = isWide();
+  main.append(header('Documenti', { period: false, actions: [h('button', { class: 'icon-btn fill', 'aria-label': 'Sincronizza con Drive', title: 'Sincronizza con Drive', onclick: syncNow }, icon('sync', 20))] }));
+  const drop = h('section', { class: 'drop' },
+    h('div', { class: 'drop-text' }, h('h2', {}, 'Trascina qui i tuoi documenti'), h('p', { class: 'muted' }, `PDF di Intesa, buste paga, rendiconti, gruppi di Splitwise, backup: l'app capisce cosa sono${folderId ? ' e può metterli nella cartella giusta su Drive' : ''}.`)),
+    uploadButton());
+  const over = (on) => (e) => { e.preventDefault(); drop.classList.toggle('over', on); };
+  drop.addEventListener('dragover', over(true)); drop.addEventListener('dragleave', over(false));
+  drop.addEventListener('drop', (e) => { over(false)(e); const fs = [...e.dataTransfer.files]; if (fs.length) importFiles(fs); });
+  // Il resoconto dell'ultimo caricamento resta visibile anche quando la schermata si ridisegna.
+  state.report = state.report || h('div', { id: 'import-report' });
+  main.append(drop, state.report);
+
+  const all = documents(), st = statementsSummary(), pf = portfolio();
+  const check = [...expectedDocs().filter((d) => d.status !== 'prossimo').map((d) => [`${d.label} al ${fmtDate(d.periodEnd)}`, 'Scaricalo dall\'Archivio dell\'app Intesa e caricalo qui', d.status === 'manca' ? 'In ritardo' : 'Da caricare']),
+    ...st.gaps.map((g) => [`Estratto conto dal ${fmtDate(g.from)} al ${fmtDate(g.to)}`, `Il saldo passa da ${euro(g.fromBalance, 2)} a ${euro(g.toBalance, 2)}`, 'Manca']),
+    ...(pf?.gaps || []).map((g) => [`Rendiconto titoli dal ${fmtDate(g.from)} al ${fmtDate(g.to)}`, 'Scaricalo dall\'Archivio dell\'app Intesa', 'Manca'])];
+  const next = expectedDocs().filter((d) => d.status === 'prossimo');
+  const docRow = (name, sub, status, cls) => h('div', { class: 'row doc-row' }, h('span', { class: 'doc-icon', 'aria-hidden': 'true' }, icon('doc', 20)), h('span', { class: 'row-main' }, h('span', { class: 'row-name' }, name), sub ? h('span', { class: 'row-sub' }, sub) : null), h('span', { class: `doc-state ${cls}` }, status));
+  if (check.length) main.append(card('', title('Da controllare'), h('div', { class: 'rows' }, ...check.map(([n, s, x]) => docRow(n, s, x, 'warn')))));
+
+  const kinds = h('div', { class: 'folders' }, ...DOC_KINDS.map(([k, name]) => {
+    const list = all.filter((d) => d.kind === k), on = state.docKind === k;
+    return h('button', { class: `folder ${on ? 'on' : ''}`, 'aria-pressed': String(on), onclick: () => { state.docKind = on ? '' : k; state.docAll = false; render(); } }, icon('folder', wide ? 28 : 22),
+      h('span', { class: 'row-main' }, h('span', { class: 'folder-name' }, name), h('span', { class: 'row-sub' }, list.length ? `${plural(list.length, k === 'splitwise' ? 'gruppo' : 'file', k === 'splitwise' ? 'gruppi' : 'file')}${k === 'splitwise' ? '' : `, fino a ${monthName(list[0].date.slice(0, 7))}`}` : 'nessuno')));
+  }));
+  main.append(kinds);
+
+  const list = all.filter((d) => !state.docKind || d.kind === state.docKind), shown = state.docAll ? list : list.slice(0, 8);
+  const heading = state.docKind ? DOC_KINDS.find(([k]) => k === state.docKind)[1] : 'Ultimi documenti';
+  main.append(card('', title(heading, folderId ? h('a', { class: 'link', href: `https://drive.google.com/drive/folders/${folderId}`, target: '_blank', rel: 'noopener noreferrer' }, 'Apri su Drive') : null),
+    !list.length ? h('p', { class: 'muted' }, 'Ancora nessun documento.') : wide ? h('div', { class: 'table-wrap' }, h('table', { class: 'table' },
+      h('thead', {}, h('tr', {}, ...['Documento', 'Tipo', 'Usato in', 'Stato'].map((x) => h('th', {}, x)))),
+      h('tbody', {}, ...shown.map((d) => h('tr', {}, h('td', { class: 'strong' }, d.name, d.sub ? h('span', { class: 'muted' }, `, ${d.sub}`) : null), h('td', {}, d.type), h('td', {}, d.used), h('td', { class: d.ok ? 'good strong' : 'muted' }, d.state))))))
+      : h('div', { class: 'rows' }, ...shown.map((d) => docRow(d.name, d.sub || d.used, d.state, d.ok ? 'good' : 'muted'))),
+    list.length > shown.length ? h('button', { class: 'btn soft', onclick: () => { state.docAll = true; render(); } }, `Mostra tutti (${list.length})`) : null));
+  if (next.length) main.append(card('', title('I prossimi in arrivo', link('Avvisami', () => toSettings('notifiche'))), h('div', { class: 'rows' }, ...next.map((d) => docRow(`${d.label} al ${fmtDate(d.periodEnd)}`, `Di solito esce entro il ${fmtDate(d.availableFrom)}`, 'Atteso', 'muted')))));
+}
+
+// ---------- Sezioni: accendere, spegnere, riordinare ----------
+function renderSections(main) {
+  const edit = state.sorting, list = edit ? sectionOrder() : activeSections(), off = SECTIONS.filter((s) => !isOn(s));
+  main.append(header('Sezioni', { period: false, actions: [h('button', { class: `btn ${edit ? 'primary' : 'fill'} round`, onclick: () => { state.sorting = !edit; render(); } }, edit ? 'Fatto' : 'Riordina')] }));
+  const box = h('div', { class: 'section-list' });
+  main.append(box);
+  list.forEach((s, i) => {
+    const text = h('span', { class: 'row-main' }, h('span', { class: 'section-name' }, s.name), h('span', { class: 'row-sub' }, edit ? s.about : state.txs.length ? s.brief().line : s.about));
+    if (!edit) { box.append(h('button', { class: 'section-row', onclick: () => go(s.id) }, tile(s.id, s.id, 'lg'), text, icon('right', 18))); return; }
+    const move = (step, name, label) => h('button', { class: 'icon-btn', 'aria-label': `${label} ${s.name}`, disabled: i + step < 0 || i + step >= list.length, onclick: () => moveSection(s, step) }, icon(name, 18));
+    box.append(h('div', { class: `section-row edit ${isOn(s) ? '' : 'off'}` }, tile(s.id, s.id, 'lg'), text, move(-1, 'upward', 'Sposta in su'), move(1, 'down', 'Sposta in giù'), toggle(isOn(s), `Mostra ${s.name}`, (e) => setSection(s, e.target.checked))));
+  });
+  if (!edit) box.append(h('button', { class: 'add-section', onclick: () => addSectionSheet(off) }, icon('plus', 20), 'Aggiungi una sezione'));
+  main.append(source('Scegli quali vedere e in che ordine: quelle accese compaiono anche nella Home. Spegnerne una non cancella i suoi dati.'));
+}
+function addSectionSheet(off) {
+  openSheet('Aggiungi una sezione', off.length ? h('div', { class: 'section-list' }, ...off.map((s) => h('button', { class: 'section-row plain', onclick: () => { closeDialog(); setSection(s, true); } }, tile(s.id, s.id, 'lg'),
+    h('span', { class: 'row-main' }, h('span', { class: 'section-name' }, s.name), h('span', { class: 'row-sub' }, s.about)), icon('plus', 20))))
+    : h('p', { class: 'muted' }, 'Le hai già accese tutte. Le sezioni nuove compariranno qui; per nasconderne una tocca Riordina.'));
+}
+
+// ---------- Pezzi comuni delle sezioni ----------
+// Stesso schema per tutte: un numero grande che risponde alla domanda, un grafico, un elenco che si apre, la fonte.
+const lead = (value, sub, ...fields) => h('div', { class: 'lead' }, big(value, sub, 'answer'), fields.filter(Boolean).length ? h('div', { class: 'fields' }, ...fields) : null);
+const cols = (cls, ...children) => h('div', { class: `cols ${cls}` }, ...children);
+const extra = (name, ...children) => h('details', { class: 'card fold' }, h('summary', {}, name), ...children);
+// Dentro un <details> chiuso i grafici non hanno larghezza: si disegnano alla prima apertura.
+function onOpen(box, draw) {
+  let done = false;
+  box.addEventListener('toggle', () => { if (!box.open || done) return; done = true; draw(); });
+  return box;
+}
+
+// ---------- Risparmi e fasi ----------
+function renderSavings(main) {
+  const s = totals(), rows = series(), n = s.months || 1, bands = phaseBands(), ms = rows.map((r) => r.month);
+  const saved = rows.at(-1)?.cumulative || 0;
+  main.append(cols('c12', lead(pct(s.rate), s.rate == null ? 'nessuno stipendio nel periodo' : s.rate < 0 ? 'hai speso più di quello che hai guadagnato' : 'di quello che guadagni resta a te',
+    field('Risparmiati al mese', euro(s.workSavings / n)), field(cap(inThePeriod()), euro(s.workSavings)), field('Retribuzione al mese', euro(s.retributionPerMonth)), field('Spese al mese', euro(s.spending / n)),
+    field('Spostati in investimenti', euro(s.invested)), s.extra ? field('Entrate straordinarie', euro(s.extra)) : null),
+  card('main-chart', title(`Accumulato ${inThePeriod()}: ${euro(saved)}`, legend([{ name: 'Risparmio totale', color: COLORS.income }, { name: 'Di cui investito', color: COLORS.invest }])),
+    rows.length ? chart((box) => lineChart(box, { months: ms, bands, height: isWide() ? 260 : 200, label: 'Risparmio accumulato e parte investita', series: [
+      { name: 'Risparmio totale', color: COLORS.income, area: true, values: rows.map((r) => r.cumulative) }, { name: 'Di cui investito', color: COLORS.invest, dash: true, values: rows.map((r) => r.cumInvested) }],
+      extraTip: (i) => [{ name: 'Rimasto sul conto', value: euro(rows[i].cumLiquid) }] })) : null,
+    note('Tutte le entrate, anche quelle straordinarie, meno le spese. La parte investita sono gli importi versati, non il valore di mercato. La percentuale invece guarda solo stipendi e compensi: aiuti di famiglia e rimborsi non la gonfiano.'))));
+
+  const cut = s.byCategory.filter((c) => c.total > 0.5 && ['Discrezionali', 'Viaggi'].includes(CATEGORIES.find((x) => x.name === c.name)?.group)).slice(0, 4);
+  main.append(cols('c11', phasesCard(), card('', title('Dove potresti risparmiare'), h('p', { class: 'muted small' }, `Le voci non essenziali che pesano di più ${inThePeriod()}.`),
+    cut.length ? h('div', { class: 'rows' }, ...cut.map((c) => row({ look: categoryLook(c.name, 'spesa'), name: c.name, sub: `${euro(c.perMonth)} al mese`, value: euro(c.total), onclick: () => toCategory(c.name) }))) : h('p', { class: 'muted' }, 'Nessuna nel periodo.'))));
+
+  const flows = [{ name: 'Stipendio e compensi', color: COLORS.income, key: 'work' }, { name: 'Spese', color: COLORS.spend, key: 'spending' }, { name: 'Investimenti', color: COLORS.invest, key: 'invested' }, { name: 'Entrate straordinarie', color: COLORS.extra, key: 'extra' }];
+  const box = h('div', { class: 'chart' });
+  main.append(onOpen(extra('Entrate, spese e investimenti mese per mese', legend(flows), box, h('p', { class: 'muted small' }, 'Gli stipendi stanno nel mese in cui li hai guadagnati.')),
+    () => lineChart(box, { months: ms, bands, height: 230, label: 'Entrate, spese e investimenti per mese', series: flows.map((f) => ({ ...f, values: rows.map((r) => r[f.key]) })) })));
+  if (state.phases.length > 1) main.append(phaseTables());
+}
+
+function phasesCard() {
+  const stats = memo('phases', () => phaseStats(state.stat, state.phases));
+  const best = stats.reduce((a, b) => (b.rate != null && (a == null || b.rate > a.rate) ? b : a), null), top = Math.max(best?.rate || 0, 0.01);
+  const span2 = (p) => { const a = p.start.slice(0, 4), b = p.end ? p.end.slice(0, 4) : 'oggi'; return a === b ? a : `${a} – ${b}`; };
+  return card('', title('In quale fase hai risparmiato di più'),
+    stats.length ? h('div', { class: 'phases' }, ...stats.slice().reverse().map((p) => h('details', { class: `phase ${p === best ? 'best' : ''}` },
+      h('summary', {}, h('span', { class: 'phase-line' }, h('span', { class: 'row-name' }, p.name, h('span', { class: 'muted small' }, ` ${span2(p)}`)), h('strong', {}, pct(p.rate))), bar((p.rate || 0) / top, p === best ? 'var(--k-risparmi)' : 'var(--k-risparmi-2)', 'thick'),
+        h('span', { class: 'row-sub' }, `${euro(p.workSavingsPerMonth)} al mese`)),
+      h('div', { class: 'fields-in' }, field('Retribuzione al mese', euro(p.retributionPerMonth)), field('Spese al mese', euro(p.spendingPerMonth)), field('PAC al mese', euro(p.recurringPerMonth)), field('Investito una tantum', euro(p.investedOneOff)), field('Entrate straordinarie', euro(p.extra)), field('Mesi contati', String(p.months))),
+      h('div', { class: 'btn-row' }, h('button', { class: 'btn soft', onclick: () => phaseDialog(p) }, 'Modifica'), h('button', { class: 'btn soft', onclick: () => setPeriod(`p:${p.id}`) }, 'Guarda solo questa fase')))))
+      : h('p', { class: 'muted' }, 'Aggiungi le fasi della tua vita (stage, ricerca, lavoro attuale) con le date: qui le confronti, e puoi usarle come periodo in tutta l\'app.'),
+    h('button', { class: 'btn soft', onclick: () => phaseDialog(null) }, 'Aggiungi una fase'));
+}
+
+// Dove cambiano le spese tra una fase e l'altra: gruppi e singole categorie.
+function phaseTables() {
+  const stats = memo('phases', () => phaseStats(state.stat, state.phases)), draws = [];
+  const max = Math.max(0, ...stats.flatMap((p) => GROUPS.map((g) => p.byGroup[g])));
+  const groups = GROUPS.flatMap((g) => {
+    const box = h('div', { class: 'chart' });
+    draws.push(() => hBarChart(box, { label: `Uscite al mese, ${g}, per fase`, color: COLORS.spend, max, items: stats.map((p) => ({ label: p.name, value: p.byGroup[g], detail: `${g}, al mese` })) }));
+    return h('div', {}, h('h3', { class: 'subhead' }, g), box);
+  });
+  const val = (p, name) => (p.byCategory.find((c) => c.name === name) || { perMonth: 0 }).perMonth, sum = (name) => stats.reduce((a, p) => a + val(p, name), 0);
+  const cats = [...new Set(stats.flatMap((p) => p.byCategory.map((c) => c.name)))].sort((a, b) => sum(b) - sum(a));
+  return onOpen(extra('Confronta le spese tra le fasi', note('Euro al mese. Casa sono affitto e utenze; essenziali spesa, trasporti, auto, salute e tasse; discrezionali ristoranti, delivery, svago, shopping, abbonamenti e regali.'),
+    h('div', { class: 'group-charts' }, ...groups),
+    h('details', {}, h('summary', {}, 'Categoria per categoria'), h('div', { class: 'table-wrap' }, h('table', { class: 'table sticky-col' },
+      h('thead', {}, h('tr', {}, h('th', {}, 'Categoria'), ...stats.map((p) => h('th', { class: 'num' }, p.name)))),
+      h('tbody', {}, ...cats.map((c) => h('tr', {}, h('td', {}, c), ...stats.map((p) => h('td', { class: 'num' }, euro(val(p, c)))))))))),
+  ), () => draws.forEach((f) => f()));
+}
+
+// ---------- Casa ----------
+const HOUSE_LOOK = { 'Affitto, condominio e Tari': 'casa', 'Bollette, internet e telefono': 'bolt', 'Arredo e altro per la casa': 'sofa' };
+const byMonthOf = (entries) => { const m = new Map(); for (const e of entries) m.set(e.date.slice(0, 7), (m.get(e.date.slice(0, 7)) || 0) + e.value); return m; };
+
+function renderHouse(main) {
+  const { house } = homeAndTrips(), perMonth = house.total / (house.months || 1);
+  const all = house.lines.flatMap((l) => l.entries).sort((a, b) => (a.date < b.date ? 1 : -1)), rows = filled(byMonthOf(all));
+  const before = nextTo(-1), range = before && periodRange(before), prev = range && houseAndTrips(splitData(), range.from, range.to).house;
+  const was = prev?.months ? prev.total / prev.months : null;
+  main.append(cols('c12', lead(`${euro(perMonth)} al mese`, state.split ? 'la tua quota' : 'dal conto', field(`Totale ${inThePeriod()}`, euro(house.total)),
+    was != null ? field(`Al mese ${inThePeriod(before)}`, euro(was)) : null, was != null && house.months ? field('Differenza', `${signed(perMonth - was)} al mese`) : null,
+    house.months ? field('Mesi con spese di casa', String(house.months)) : null),
+  card('main-chart', title(barsTitle(rows)), rows.length ? monthBars(rows, [{ name: 'Casa', color: 'var(--k-casa)' }], { label: 'Spese di casa, mese per mese', height: isWide() ? 240 : 150 }) : h('p', { class: 'muted' }, 'Nessuna spesa di casa nel periodo.'))));
+  if (!all.length && !house.food) { if (!state.split) main.append(splitwiseHint()); return; }
+  const lines = house.lines.filter((l) => l.entries.length && Math.abs(l.total) > 0.5), top = Math.max(...lines.map((l) => l.total), 1);
+  main.append(cols('c11', card('', title('Dove vanno'), h('div', { class: 'opens' }, ...lines.map((l) => houseRow(l, top)), Math.abs(house.food) > 0.5 ? foodRow(house) : null)),
+    card('', title('Ultime spese'), h('div', { class: 'rows' }, ...all.slice(0, 6).map((e) => row({ name: e.desc, sub: `${shortDay(e.date)} · ${e.from || 'dal conto'}`, value: euro(e.value, 2) }))),
+      house.homes.length > 1 ? h('details', {}, h('summary', {}, 'Divise per gruppo'), h('div', { class: 'fields-in' }, ...house.homes.map((x) => field(x.name || 'Solo dal conto', euro(x.value))))) : null,
+      source(state.split ? 'La tua quota delle spese divise su Splitwise, chiunque le abbia pagate, più quello che hai pagato solo tu dal conto.' : 'Per ora solo quello che è uscito dal conto.'))));
+  if (!state.split) main.append(splitwiseHint());
+}
+const splitwiseHint = () => notice('Dividi le spese su Splitwise? Collegalo per vedere solo la tua quota', () => toSettings('splitwise'));
+
+const openHead = (look, name, sub, value, share, color) => h('summary', { class: 'row' }, tile(...look), h('span', { class: 'row-main' }, h('span', { class: 'row-name' }, name), sub ? h('span', { class: 'row-sub' }, sub) : null, share != null ? bar(share, color) : null), h('span', { class: 'row-end' }, h('span', { class: 'row-value' }, euro(value))));
+const partRow = (c, top) => h('div', { class: 'part' }, h('span', { 'aria-hidden': 'true' }, c.icon), h('span', {}, c.name), bar(c.value / top, 'var(--k-casa)'), h('strong', {}, euro(c.value)));
+function monthsIn(box, name, byMonth) {
+  const rows = filled(byMonth);
+  if (rows.length < 3) return box;
+  const c = h('div', { class: 'chart' });
+  box.append(c);
+  return onOpen(box, () => lineChart(c, { months: rows.map((r) => r.month), height: 170, label: `${name}, mese per mese`, series: [{ name, color: 'var(--k-casa)', values: rows.map((r) => r.values[0]) }] }));
+}
 // Una voce di casa: aprendola le sotto-voci, l'andamento e le singole spese.
-function houseRow(l) {
+function houseRow(l, total) {
   const entries = l.entries.slice().sort((a, b) => (a.date < b.date ? 1 : -1));
-  const byMonth = new Map();
-  for (const e of entries) byMonth.set(e.date.slice(0, 7), (byMonth.get(e.date.slice(0, 7)) || 0) + e.value);
   const first = entries.at(-1).date.slice(0, 7), last = entries[0].date.slice(0, 7), n = monthRange(first, last).length;
   const top = Math.max(...l.parts.map((c) => c.value), 1);
-  const box = h('details', { class: 'trip' },
-    zoomHead(l.name, n > 1 ? `in media ${euro(l.total / n)} al mese, ${monthLabel(first)} – ${monthLabel(last)}` : monthLabel(first), l.total),
-    ...l.parts.map((c) => partRow(c, top)));
-  const draw = monthlyChart(box, l.name, byMonth);
-  box.addEventListener('toggle', draw);
+  const box = h('details', { class: 'open-row' }, openHead([HOUSE_LOOK[l.name], 'casa'], l.name, n > 1 ? `${euro(l.total / n)} al mese` : monthLabel(first), l.total, l.total / total, 'var(--k-casa)'), ...l.parts.map((c) => partRow(c, top)));
+  if (n > 1) box.append(h('p', { class: 'muted small' }, `${cap(monthName(first))} – ${monthName(last)}`));
+  monthsIn(box, l.name, byMonthOf(entries));
   box.append(h('details', { class: 'entries' }, h('summary', {}, `Singole spese (${entries.length})`),
-    ...entries.map((e) => h('div', { class: 'cmp-line' }, h('span', {}, `${e.icon} ${e.desc}`, h('span', { class: 'muted small' }, ` · ${fmtDate(e.date)} · ${e.from || 'dal conto'}`)), h('strong', {}, euro(e.value, 2))))));
+    h('div', { class: 'rows' }, ...entries.map((e) => row({ name: e.desc, sub: `${fmtDate(e.date)} · ${e.from || 'dal conto'}`, value: euro(e.value, 2) })))));
   return box;
 }
-function foodRow(house, open) {
-  const box = h('details', { class: 'trip' }, zoomHead('Spesa alimentare', 'a parte, non è nel totale', house.food));
-  box.addEventListener('toggle', monthlyChart(box, 'Spesa alimentare', house.foodMonths));
-  box.append(h('div', { class: 'btn-row' }, h('button', { class: 'btn small', onclick: open }, 'Vedi i movimenti')));
+function foodRow(house) {
+  const box = h('details', { class: 'open-row' }, openHead(categoryLook('Spesa alimentare'), 'Spesa alimentare', 'a parte, non è nel totale', house.food));
+  monthsIn(box, 'Spesa alimentare', house.foodMonths);
+  box.append(h('div', { class: 'btn-row' }, h('button', { class: 'btn soft', onclick: () => toCategory('Spesa alimentare') }, 'Vedi i movimenti')));
   return box;
 }
 
+// ---------- Viaggi ----------
 const tripDatesText = (t) => (t.from === t.to ? fmtDate(t.from) : `${fmtDate(t.from).slice(0, 5)} – ${fmtDate(t.to)}`);
-const linkTo = (href, text) => h('a', { class: 'btn small', href, target: '_blank', rel: 'noopener noreferrer' }, text);
-
-// Un viaggio: totale, e aprendolo le spese per categoria (le icone di Splitwise) e le foto.
-function tripRow(t) {
-  const top = Math.max(...t.cats.map((c) => c.value), 1);
-  return h('details', { class: 'trip' },
-    zoomHead(t.name, tripDatesText(t), t.total),
-    ...t.cats.map((c) => partRow(c, top)),
-    h('div', { class: 'muted small' }, `La tua quota è ${euro(t.split)} su ${euro(t.cost)} di spese divise${Math.abs(t.own) > 0.5 ? `, più ${euro(t.own)} pagati solo da te` : ''}.`),
-    h('div', { class: 'btn-row' },
-      t.album && albumUrl(t.album) ? linkTo(albumUrl(t.album), 'Apri l\'album') : linkTo(photoSearch(t), 'Cerca le foto'),
-      h('button', { class: 'btn small', onclick: () => tripDialog(t.group, t.source) }, t.album ? 'Modifica' : 'Modifica o collega album')));
+// "8 – 17 agosto 2026", "28 aprile – 3 maggio 2026"
+function tripWhen(t) {
+  const [d1, m1, y1] = longDate(t.from).split(' '), [, m2, y2] = longDate(t.to).split(' ');
+  if (t.from === t.to) return longDate(t.to);
+  return `${d1}${m1 === m2 && y1 === y2 ? '' : ` ${m1}${y1 === y2 ? '' : ` ${y1}`}`} – ${longDate(t.to)}`;
 }
+const tripDays = (t) => Math.round((Date.parse(t.to) - Date.parse(t.from)) / 86400000) + 1;
 // Google Foto non fa più leggere la libreria alle app: si apre la sua ricerca sul mese del viaggio.
 const photoSearch = (t) => `https://photos.google.com/search/${encodeURIComponent(longDate(t.from).replace(/^\d+ /, ''))}`;
+const TRIP_LOOK = { Alloggio: 'bed', Voli: 'viaggi', Trasporti: 'train', 'Auto e carburante': 'car', 'Ristoranti e bar': 'rest', 'Spesa alimentare': 'food', Attività: 'ticket', 'Acquisti e regali': 'gift', Altro: 'dots' };
 
-// Piani di accumulo ancora attivi: ultima rata entro 45 giorni dall'ultimo movimento.
-function activePlans() {
-  const inv = investStats(state.txs);
-  const b = dataBounds(state.txs);
-  if (!b) return { list: [], monthly: 0 };
-  const limit = new Date(Date.parse(b.max) - 45 * 86400000).toISOString().slice(0, 10);
-  const list = inv.plans.filter((p) => p.last >= limit);
-  return { list, monthly: list.reduce((a, p) => a + p.typical, 0) };
-}
-
-function salaryCard(from, to, color) {
-  const sal = salaryStats(state.txs);
-  const inRange = (m) => (!from || `${m}-15` >= from) && (!to || `${m}-15` <= to);
-  const rows = sal.rows.filter((r) => inRange(r.month));
-  const card = h('section', { class: 'card' }, h('h2', {}, 'Stipendio e scatti'));
-  if (!rows.length) { card.append(h('p', { class: 'muted' }, 'Nessuno stipendio nel periodo. Gli stipendi sono i movimenti nella categoria “Stipendio”.')); return card; }
-  card.append(note('Netto accreditato per mese di competenza. Uno scatto è una variazione che resta anche il mese dopo; tredicesime, conguagli e arretrati sono una tantum.'));
-  const have = [...new Set(rows.map((r) => r.month))].sort();
-  const months = monthRange(have[0], have.at(-1));
-  const box = h('div', { class: 'chart' });
-  card.append(box);
-  const totals = months.map((m) => { const rs = rows.filter((r) => r.month === m); return rs.length ? rs.reduce((a, r) => a + r.total, 0) : null; });
-  requestAnimationFrame(() => lineChart(box, { months, bands: phaseBands(), label: 'Stipendio netto per mese', series: [
-    { name: 'Stipendio netto', color, values: totals }],
-    extraTip: (i) => rows.filter((r) => r.month === months[i]).map((r) => ({ name: r.employer, value: euro(r.total, 2) })) }));
-  const jobs = sal.jobs.filter((j) => inRange(j.last) || inRange(j.first));
-  card.append(h('div', { class: 'job-list' }, ...jobs.map((j) => h('div', { class: 'job' },
-    h('div', { class: 'job-name' }, j.employer),
-    h('div', { class: 'muted small' }, `${monthLabel(j.first)} – ${monthLabel(j.last)} · ${j.months} mesi`),
-    h('div', { class: 'job-figs' }, h('span', {}, 'netto tipico ', h('strong', {}, euro(j.typical))), h('span', {}, 'ultimo livello ', h('strong', {}, euro(j.current))))))));
-  const ev = sal.events.filter((e) => inRange(e.month) && e.type !== 'inizio');
-  if (ev.length) {
-    const delta = (e) => {
-      if (e.from == null) return '';
-      const d = e.to - e.from;
-      return ` (${d >= 0 ? '+' : '−'}${euro(Math.abs(d), 2)}, ${d >= 0 ? '+' : '−'}${(Math.abs(d) / e.from * 100).toFixed(1).replace('.', ',')}%)`;
-    };
-    card.append(h('h3', { class: 'subhead' }, 'Variazioni'),
-      h('ul', { class: 'events' }, ...ev.slice().reverse().map((e) => h('li', { class: e.type === 'aumento' || e.type === 'riduzione' ? 'ev-main' : '' },
-        h('div', {}, h('strong', {}, `${monthLabel(e.month)} · ${e.type}`), h('span', { class: 'muted' }, ` · ${e.employer}`)),
-        h('div', { class: 'small' }, e.from != null ? `${euro(e.from, 2)} → ${euro(e.to, 2)}${delta(e)}` : euro(e.to, 2))))));
+function renderTrips(main) {
+  const { trips } = homeAndTrips(), n = trips.list.length;
+  main.append(h('div', { class: 'lead plain' }, big(euro(trips.total), `${n ? plural(n, 'viaggio', 'viaggi') : 'Nessun viaggio riconosciuto'} ${inThePeriod()}${state.split ? ', la tua quota' : ', dal conto'}`, 'answer')));
+  if (n) main.append(h('div', { class: 'trips' }, ...trips.list.map((t) => h('button', { class: 'trip-card', onclick: () => go(routeOf('viaggi', t.id)) }, h('span', { class: 'trip-img' }, scene(t.name, t.id)),
+    h('span', { class: 'trip-text' }, h('span', { class: 'row-main' }, h('span', { class: 'trip-name' }, t.name), h('span', { class: 'row-sub' }, tripWhen(t))), h('span', { class: 'row-end' }, h('span', { class: 'row-value' }, euro(t.total)), h('span', { class: 'row-sub' }, `${euro(t.total / tripDays(t))} al giorno`)))))));
+  if (Math.abs(trips.other) > 0.5) main.append(card('', title(n ? 'Altri viaggi, dal conto' : 'Mese per mese, dal conto', h('strong', {}, euro(trips.other))),
+    h('div', { class: 'fields-in' }, ...trips.otherMonths.slice(0, 12).map(([m, v]) => field(cap(monthName(m)), euro(v)))), h('div', { class: 'btn-row' }, h('button', { class: 'btn soft', onclick: () => toCategory('Viaggi') }, 'Vedi i movimenti'))));
+  if (!state.split) main.append(splitwiseHint());
+  else {
+    const mixed = state.meta.splitwise.groups.filter((g) => g.type === 'misto');
+    main.append(h('div', { class: 'btn-row' }, mixed.length ? h('button', { class: 'btn fill', onclick: () => tripDialog(mixed[0], null) }, icon('plus', 18), 'Aggiungi un viaggio') : null, h('button', { class: 'btn fill', onclick: () => toSettings('splitwise') }, 'Gruppi e viaggi di Splitwise')),
+      source('Un gruppo Splitwise per viaggio, oppure i viaggi riconosciuti dentro un gruppo di spese miste. Le spese pagate dal conto in quei giorni con categoria Viaggi finiscono nel viaggio giusto.'));
   }
-  return card;
 }
 
+// Un viaggio intero, anche se una parte delle spese cade fuori dal periodo scelto.
+function renderTrip(main) {
+  const t = houseAndTrips(splitData()).trips.list.find((x) => x.id === state.arg);
+  if (!t) { state.arg = ''; history.replaceState({ trail: [...(history.state?.trail || ['']).slice(0, -1), 'viaggi'] }, '', '#viaggi'); main.append(header('Viaggi', { back: 'sezioni' })); renderTrips(main); return; }
+  main.append(header(t.name, { back: 'viaggi', period: false }));
+  const top = Math.max(...t.cats.map((c) => c.value), 1), album = t.album && albumUrl(t.album);
+  const items = (state.split?.items || []).filter((x) => x.trip?.id === t.id).sort((a, b) => b.quota + b.rest - a.quota - a.rest);
+  const here = homeAndTrips().trips.list.find((x) => x.id === t.id)?.total;
+  const linkBtn = (href, text) => h('a', { class: 'btn soft', href, target: '_blank', rel: 'noopener noreferrer' }, icon('photo', 20), text);
+  main.append(h('div', { class: 'trip-hero' }, scene(t.name, t.id)),
+    h('div', { class: 'trip-lead' }, big(euro(t.total), `${tripWhen(t)}, ${euro(t.total / tripDays(t))} al giorno`, 'answer'),
+      h('div', { class: 'btn-row' }, linkBtn(album || photoSearch(t), album ? 'Apri le foto del viaggio' : 'Cerca le foto'), h('button', { class: 'btn soft', onclick: () => tripDialog(t.group, t.source) }, album ? 'Modifica' : 'Modifica o collega album'))),
+    cols('c11', card('', title('Per categoria'), h('div', { class: 'rows' }, ...t.cats.map((c) => row({ look: [TRIP_LOOK[c.name] || 'dots', 'viaggi'], name: c.name, value: euro(c.value), share: c.value / top, color: 'var(--k-viaggi)' })))),
+      items.length ? card('', title('Le spese più grandi'), h('div', { class: 'rows' }, ...items.slice(0, 6).map((x) => row({ name: x.row.desc, sub: `${shortDay(x.date)} · in tutto ${euro(x.row.cost)}`, value: euro(x.quota + x.rest, 2) }))),
+        items.length > 6 ? h('details', {}, h('summary', {}, `Tutte le altre (${items.length - 6})`), h('div', { class: 'rows' }, ...items.slice(6).map((x) => row({ name: x.row.desc, sub: `${shortDay(x.date)} · in tutto ${euro(x.row.cost)}`, value: euro(x.quota + x.rest, 2) })))) : null) : null),
+    source(`La tua quota è ${euro(t.split)} su ${euro(t.cost)} di spese divise${Math.abs(t.own) > 0.5 ? `, più ${euro(t.own)} pagati solo da te` : ''}.${here != null && Math.abs(here - t.total) > 0.5 ? ` ${cap(inThePeriod())} ne cadono ${euro(here)}.` : ''}`));
+}
+
+// ---------- Lavoro ----------
 // Buste paga: dal lordo al netto, mese per mese, e l'accredito corrispondente sul conto.
 const payslipsIn = (from, to) => payslipRows(state.meta.payslips, state.txs).filter((p) => (!from || `${p.month}-28` >= from) && (!to || `${p.month}-01` <= to));
 const slipLabel = (p) => (p.kind === 'mensile' ? monthLabel(p.month) : `${p.kind === 'tredicesima' ? '13ª' : '14ª'} ${p.month.slice(0, 4)}`);
-
-function payslipCard(from, to) {
-  const rows = payslipsIn(from, to);
-  if (!rows.length) return null;
-  const tot = (k) => rows.reduce((a, p) => a + p[k], 0);
-  const gross = tot('gross'), share = (v) => pct(gross ? v / gross : null);
-  const status = (p) => (p.status === 'ok' ? fmtDate(p.tx.date) : p.status === 'atteso' ? 'non ancora importato' : 'non trovato');
-  // Con più datori nel periodo due buste paga possono avere lo stesso mese: si scrive anche di chi sono.
-  const many = new Set(rows.map((p) => employerFolder(p.employer))).size > 1;
-  const cols = [['gross', 'Lordo'], ['inps', 'Contributi'], ['tax', 'Tasse'], ['pension', 'Fon.Te.'], ['other', 'Altro'], ['net', 'Netto']];
-  return h('section', { class: 'card', id: 'payslips' }, h('h2', {}, 'Dal lordo al netto'),
-    note('Dalle buste paga del periodo. “Fon.Te.” è solo la quota trattenuta a te; “Altro” sono fondo sanitario, iscrizioni e arrotondamenti. L\'ultima colonna è il giorno in cui lo stesso importo è arrivato sul conto.', 'Come si legge'),
-    h('div', { class: 'tiles' },
-      statTile('Lordo', euro(gross), `${rows.length} ${rows.length === 1 ? 'busta paga' : 'buste paga'}`),
-      statTile('Netto', euro(tot('net')), `${share(tot('net'))} del lordo`),
-      statTile('Tasse', euro(tot('tax')), `${share(tot('tax'))} del lordo`),
-      statTile('Contributi INPS', euro(tot('inps')), `${share(tot('inps'))} del lordo`)),
-    h('div', { class: 'table-wrap' }, h('table', { class: 'table sticky-col' },
-      h('thead', {}, h('tr', {}, h('th', {}, 'Mese'), ...cols.map(([, l]) => h('th', { class: 'num' }, l)), h('th', { class: 'num' }, 'Sul conto'))),
-      h('tbody', {}, ...rows.slice().reverse().map((p) => h('tr', {}, h('td', {}, slipLabel(p), many ? h('div', { class: 'muted small' }, employerFolder(p.employer)) : null),
-        ...cols.map(([k]) => h('td', { class: 'num' }, euro(p[k], 2))), h('td', { class: `num ${p.status === 'manca' ? 'warn' : ''}` }, status(p))))),
-      h('tfoot', {}, h('tr', {}, h('td', {}, 'Totale'), ...cols.map(([k]) => h('td', { class: 'num' }, euro(tot(k), 2))), h('td', {}))))));
+const sumOf = (rows, k) => rows.reduce((a, p) => a + (p[k] || 0), 0);
+// Quanto è arrivato di stipendio nel periodo, dal conto: c'è anche per i mesi senza busta paga.
+function earned() {
+  const s = totals();
+  return { value: s.salary, sub: s.salaryMonths ? `netti in ${plural(s.salaryMonths, 'mese', 'mesi')}` : 'nessuno stipendio' };
 }
 
-// Fondo pensione: quello che entra ogni mese dalla busta paga. Dal conto non si vede.
-function pensionCard(from, to) {
-  const all = payslipsIn(from, to);
-  const rows = all.filter((p) => p.tfrFund || p.pension || p.pensionEmployer);
-  if (!rows.length) return null;
-  const tot = (k) => rows.reduce((a, p) => a + p[k], 0);
-  const sum = (p) => p.tfrFund + p.pensionEmployer + p.pension;
-  const left = all.reduce((a, p) => a + p.tfrCompany, 0);
-  const cols = [['tfrFund', 'TFR'], ['pensionEmployer', 'Azienda'], ['pension', 'Tu']];
-  return h('section', { class: 'card', id: 'pension' }, h('h2', {}, 'Fondo pensione Fon.Te.'),
-    note('Versamenti indicati nelle buste paga, non il valore della posizione: quello è nell\'area riservata del fondo. Non passano dal conto, quindi non sono nel versato netto né nel tasso di risparmio.', 'Come si legge'),
-    h('div', { class: 'tiles' },
-      statTile('Versato al fondo', euro(rows.reduce((a, p) => a + sum(p), 0)), `da ${rows.length} buste paga`),
-      statTile('Di cui dall\'azienda', euro(tot('pensionEmployer')), 'contributo in più, oltre al TFR'),
-      statTile('Di cui TFR', euro(tot('tfrFund')), left ? `altri ${euro(left)} sono rimasti in azienda` : null),
-      statTile('Di cui tuoi', euro(tot('pension')), 'trattenuti dal netto')),
-    h('div', { class: 'table-wrap' }, h('table', { class: 'table' },
-      h('thead', {}, h('tr', {}, h('th', {}, 'Mese'), ...cols.map(([, l]) => h('th', { class: 'num' }, l)), h('th', { class: 'num' }, 'Totale'))),
-      h('tbody', {}, ...rows.slice().reverse().map((p) => h('tr', {}, h('td', {}, slipLabel(p)),
-        ...cols.map(([k]) => h('td', { class: 'num' }, euro(p[k], 2))), h('td', { class: 'num' }, euro(sum(p), 2))))))));
+function renderWork(main) {
+  const e = earned(), { from, to } = periodRange(), rows = slips(), s = totals();
+  const gross = sumOf(rows, 'gross');
+  main.append(h('div', { class: 'lead plain' }, big(euro(e.value), `${e.sub}, stipendi arrivati ${inThePeriod()}`, 'answer')));
+  const split = rows.length ? (() => {
+    const parts = [['Netto a te', sumOf(rows, 'net'), 'var(--k-lavoro)'], ['Tasse', sumOf(rows, 'tax'), 'var(--k-lavoro-2)'], ['Contributi', sumOf(rows, 'inps'), 'var(--k-lavoro-3)'], ['Fondo pensione e altro', sumOf(rows, 'pension') + sumOf(rows, 'other'), 'var(--k-neutral)']].filter(([, v]) => Math.abs(v) > 0.5);
+    return card('', title('Dal lordo al netto'), big(euro(sumOf(rows, 'net')), `netti su ${euro(gross)} lordi, da ${plural(rows.length, 'busta paga', 'buste paga')}`), splitBar(parts.map(([, value, color]) => ({ value, color }))),
+      h('div', { class: 'fields-in' }, ...parts.map(([n, v, c]) => h('div', { class: 'field' }, h('span', { class: 'legend-item' }, h('span', { class: 'legend-key', style: `background:${c}` }), n), h('strong', {}, euro(v), h('span', { class: 'muted small' }, ` ${pct(gross ? v / gross : null)}`))))));
+  })() : card('', title('Dal lordo al netto'), h('p', { class: 'muted' }, 'Nessuna busta paga letta nel periodo. Caricale in Documenti: qui vedrai lordo, tasse e contributi mese per mese.'), h('div', { class: 'btn-row' }, h('button', { class: 'btn soft', onclick: () => go('documenti') }, 'Vai a Documenti')));
+  main.append(cols('c32', compareCard(), split));
+  if (rows.length) main.append(payslipCard(rows));
+  main.append(salaryCard(from, to, s));
 }
 
 // Confronto annuo tra lavori: stesso metro per datori, contratti e numero di mensilità diversi.
 function compareCard() {
   const { year, known, jobs } = compareJobs({ txs: state.txs, payslips: state.meta.payslips, contracts: state.meta.contracts });
-  if (!jobs.length) return null;
-  const line = (label, v, sub) => h('div', { class: 'cmp-line' }, h('span', {}, label, sub ? h('span', { class: 'muted small' }, ` ${sub}`) : null), h('strong', {}, v));
-  const real = jobs.filter((j) => j.source !== 'offerta');
-  const current = real.at(-1);
-  const card = h('section', { class: 'card', id: 'compare' }, h('h2', {}, 'Un anno di lavoro a confronto'),
-    note(`Netto di dodici mesi pieni, con tutte le mensilità, le detrazioni che spettano (anche se oggi non sono in busta) e le addizionali. Regole fiscali ${year}, senza altri redditi né familiari a carico. Dove c'è solo l'accredito sul conto, è la media degli ultimi 12 mesi riportata all'anno.`),
-    known ? null : h('p', { class: 'warn small' }, `Le regole fiscali di quest'anno non sono ancora nell'app: uso quelle del ${year}.`));
-  jobs.forEach((j) => {
-    const { contract: c, result: r } = j;
-    const prev = j.source === 'offerta' ? current : real[real.indexOf(j) - 1];
-    const d = prev ? r.net - prev.result.net : null;
-    const saved = r.total - r.net;
-    card.append(h('div', { class: 'job' },
-      h('div', { class: 'cmp-head' }, h('div', { class: 'job-name' }, j.name),
-        h('button', { class: 'btn small', 'aria-label': `Modifica ${j.name}`, onclick: () => contractDialog(j) }, 'Modifica')),
-      h('div', { class: 'muted small' }, [j.source === 'offerta' ? 'offerta' : `${monthLabel(j.first)} – ${monthLabel(j.last)}`,
-        c.regime === 'netto' ? `dal conto, su ${c.basis || 12} mesi` : `lordo ${euro(c.ral)} in ${c.months} mensilità${c.monthsSure === false ? ' (da confermare)' : ''}`, j.edited ? 'corretto a mano' : null].filter(Boolean).join(' · ')),
-      h('div', { class: 'cmp-big' }, euro(r.net), h('span', { class: 'muted small' }, ` netti l'anno, ${euro(r.net / 12)} al mese`)),
-      d != null ? h('div', { class: 'small' }, `${signed(d)} l'anno (${sPct(d / prev.result.net)}) rispetto a ${prev.name}`) : null,
-      saved > 0.5 ? h('div', { class: 'small' }, `Più ${euro(saved)} tra TFR e fondo pensione: ${euro(r.total)} in tutto`) : null,
-      c.regime !== 'netto' ? h('details', {}, h('summary', {}, 'Come ci si arriva'), h('div', { class: 'cmp-lines' },
-        line('Lordo annuo', euro(c.ral)), line('Contributi', `−${euro(r.inps)}`), r.pension ? line('Fondo pensione, quota tua', `−${euro(r.pension)}`) : null,
-        r.tax ? line('IRPEF', `−${euro(r.tax)}`, `dopo ${euro(r.credit)} di detrazioni`) : null, r.local ? line('Addizionali', `−${euro(r.local)}`, 'stima') : null,
-        r.bonus ? line('Bonus esentasse', `+${euro(r.bonus)}`) : null, line('Netto', euro(r.net)),
-        r.tfr ? line('TFR', euro(r.tfr), 'tassato quando lo ritiri') : null, r.employer ? line('Fondo pensione, quota azienda', euro(r.employer)) : null)) : null,
-      r.back ? h('p', { class: 'small' }, `Oggi in busta ti trattengono il ${(c.withheld * 100).toFixed(1).replace('.', ',')}% di IRPEF. Su un anno pieno sono circa ${euro(r.back)} in più del dovuto, che tornano con il conguaglio o con il 730.`) : null));
-  });
-  card.append(h('div', { class: 'btn-row' }, h('button', { class: 'btn', onclick: () => contractDialog(null) }, 'Aggiungi un\'offerta')));
-  return card;
+  const real = jobs.filter((j) => j.source !== 'offerta'), current = real.at(-1);
+  const top = Math.max(...jobs.map((j) => j.result.total), 1);
+  const line = (label, v, sub) => field([label, sub ? h('span', { class: 'small' }, ` ${sub}`) : null], v);
+  const out = card('', title('Quanto vale un anno di lavoro', legend([{ name: 'Netto', color: 'var(--k-lavoro)' }, { name: 'TFR e fondo pensione', color: 'var(--k-lavoro-2)' }])));
+  if (!jobs.length) out.append(h('p', { class: 'muted' }, 'Quando arrivano stipendi o buste paga, qui trovi ogni lavoro riportato a dodici mesi.'));
+  const ordered = [...jobs.filter((j) => j.source === 'offerta'), ...real.slice().reverse()];
+  out.append(...[h('div', { class: 'jobs' }, ...ordered.map((j) => {
+    const { contract: c, result: r } = j, saved = r.total - r.net;
+    const prev = j.source === 'offerta' ? current : real[real.indexOf(j) - 1], d = prev ? r.net - prev.result.net : null;
+    return h('details', { class: `job ${j === current ? 'now' : ''}` },
+      h('summary', {}, h('span', { class: 'phase-line' }, h('span', { class: 'row-name' }, j.name, j === current ? ', oggi' : ''), h('strong', {}, euro(r.total))),
+        splitBar([{ value: r.net, color: 'var(--k-lavoro)' }, { value: saved, color: 'var(--k-lavoro-2)' }], top),
+        h('span', { class: 'row-sub' }, [`${euro(r.net / 12)} netti al mese`, c.regime === 'netto' ? `dal conto, su ${c.basis || 12} mesi` : `${euro(c.ral)} lordi, ${c.months} mensilità${c.monthsSure === false ? ' (da confermare)' : ''}`, j.source === 'offerta' ? 'offerta' : j.edited ? 'corretto a mano' : null].filter(Boolean).join(' · '))),
+      h('div', { class: 'fields-in' }, line('Netto in un anno', euro(r.net)), d != null ? line('Rispetto a', `${signed(d)} (${sPct(d / prev.result.net)})`, prev.name) : null, j.first ? line('Periodo', `${monthLabel(j.first)} – ${monthLabel(j.last)}`) : null,
+        ...(c.regime === 'netto' ? [] : [line('Lordo annuo', euro(c.ral)), line('Contributi', `−${euro(r.inps)}`), r.pension ? line('Fondo pensione, quota tua', `−${euro(r.pension)}`) : null,
+          r.tax ? line('IRPEF', `−${euro(r.tax)}`, `dopo ${euro(r.credit)} di detrazioni`) : null, r.local ? line('Addizionali', `−${euro(r.local)}`, 'stima') : null, r.bonus ? line('Bonus esentasse', `+${euro(r.bonus)}`) : null,
+          r.tfr ? line('TFR', euro(r.tfr), 'tassato quando lo ritiri') : null, r.employer ? line('Fondo pensione, quota azienda', euro(r.employer)) : null])),
+      r.back ? h('p', { class: 'small muted' }, `Oggi in busta ti trattengono il ${(c.withheld * 100).toFixed(1).replace('.', ',')}% di IRPEF. Su un anno pieno sono circa ${euro(r.back)} in più del dovuto, che tornano con il conguaglio o con il 730.`) : null,
+      h('div', { class: 'btn-row' }, h('button', { class: 'btn soft', onclick: () => contractDialog(j) }, 'Correggi i dati')));
+  })),
+  h('div', { class: 'btn-row' }, h('button', { class: 'btn soft', onclick: () => contractDialog(null) }, icon('plus', 18), 'Aggiungi un\'offerta')),
+  known ? null : h('p', { class: 'warn small' }, `Le regole fiscali di quest'anno non sono ancora nell'app: uso quelle del ${year}.`),
+  note(`Dodici mesi pieni, con tutte le mensilità, le detrazioni che spettano (anche se oggi non sono in busta) e le addizionali. Regole fiscali ${year}, senza altri redditi né familiari a carico. Dove c'è solo l'accredito sul conto, è la media degli ultimi 12 mesi riportata all'anno.`)].filter(Boolean));
+  return out;
+}
+
+function payslipCard(rows) {
+  const status = (p) => (p.status === 'ok' ? shortDay(p.tx.date) : p.status === 'atteso' ? 'non ancora importato' : 'non trovato');
+  // Con più datori nel periodo due buste paga possono avere lo stesso mese: si scrive anche di chi sono.
+  const many = new Set(rows.map((p) => employerFolder(p.employer))).size > 1;
+  const names = [['gross', 'Lordo'], ['inps', 'Contributi'], ['tax', 'Tasse'], ['pension', 'Fon.Te.'], ['other', 'Altro'], ['net', 'Netto']];
+  const list = rows.slice().reverse(), body = h('tbody');
+  const line = (p) => h('tr', {}, h('td', {}, cap(slipLabel(p)), many ? h('div', { class: 'muted small' }, cap(employerFolder(p.employer))) : null), ...names.map(([k]) => h('td', { class: 'num' }, euro(p[k], 2))), h('td', { class: `num ${p.status === 'manca' ? 'warn' : p.status === 'ok' ? 'good' : ''}` }, status(p)));
+  body.append(...list.slice(0, 6).map(line));
+  const more = list.length > 6 ? h('button', { class: 'btn soft', onclick: () => { body.append(...list.slice(6).map(line)); more.remove(); } }, `Mostra tutte (${list.length})`) : null;
+  return card('', title('Le buste paga', link('Documenti', () => go('documenti'))),
+    h('div', { class: 'table-wrap' }, h('table', { class: 'table sticky-col' }, h('thead', {}, h('tr', {}, h('th', {}, 'Mese'), ...names.map(([, l]) => h('th', { class: 'num' }, l)), h('th', { class: 'num' }, 'Sul conto'))), body,
+      h('tfoot', {}, h('tr', {}, h('td', {}, 'Totale'), ...names.map(([k]) => h('td', { class: 'num' }, euro(sumOf(rows, k), 2))), h('td', {}))))),
+    more, note('“Fon.Te.” è solo la quota trattenuta a te; “Altro” sono fondo sanitario, iscrizioni e arrotondamenti. L\'ultima colonna è il giorno in cui lo stesso importo è arrivato sul conto.'));
+}
+
+function salaryCard(from, to, s) {
+  const sal = salaryStats(state.txs);
+  const inRange = (m) => (!from || `${m}-15` >= from) && (!to || `${m}-15` <= to);
+  const rows = sal.rows.filter((r) => inRange(r.month));
+  if (!rows.length) return card('', title('Stipendio e scatti'), h('p', { class: 'muted' }, 'Nessuno stipendio nel periodo. Gli stipendi sono i movimenti nella categoria “Stipendio”.'));
+  const have = [...new Set(rows.map((r) => r.month))].sort(), months = monthRange(have[0], have.at(-1));
+  const values = months.map((m) => { const rs = rows.filter((r) => r.month === m); return rs.length ? rs.reduce((a, r) => a + r.total, 0) : null; });
+  const ev = sal.events.filter((e) => inRange(e.month) && e.type !== 'inizio').reverse();
+  const evRow = (e) => row({ name: `${cap(monthLabel(e.month))}, ${e.type}`, sub: `${e.employer}${e.from != null ? ` · ${euro(e.from, 2)} → ${euro(e.to, 2)}` : ''}`, value: e.from != null ? signed(e.to - e.from) : euro(e.to), valueSub: e.from != null ? sPct((e.to - e.from) / e.from) : null, valueClass: e.type === 'aumento' ? 'good' : '' });
+  const main = ev.filter((e) => ['aumento', 'riduzione'].includes(e.type)), once = ev.filter((e) => !main.includes(e));
+  return card('', title('Stipendio e scatti', h('span', { class: 'muted small' }, `${euro(s.retributionPerMonth)} al mese con 13ª, 14ª e 730`)),
+    chart((box) => lineChart(box, { months, bands: phaseBands(), height: 200, label: 'Stipendio netto per mese', series: [{ name: 'Stipendio netto', color: 'var(--k-lavoro)', values }],
+      extraTip: (i) => rows.filter((r) => r.month === months[i]).map((r) => ({ name: r.employer, value: euro(r.total, 2) })) })),
+    h('div', { class: 'rows' }, ...sal.jobs.filter((j) => inRange(j.last) || inRange(j.first)).reverse().map((j) => row({ look: ['lavoro', 'lavoro'], name: j.employer, sub: `${monthLabel(j.first)} – ${monthLabel(j.last)}, ${plural(j.months, 'mese', 'mesi')}`, value: euro(j.current), valueSub: 'netto al mese' }))),
+    main.length ? h('div', {}, h('h3', { class: 'subhead' }, 'Aumenti e riduzioni'), h('div', { class: 'rows' }, ...main.map(evRow))) : null,
+    once.length ? h('details', {}, h('summary', {}, `Una tantum: 13ª, conguagli e arretrati (${once.length})`), h('div', { class: 'rows' }, ...once.map(evRow))) : null,
+    note('Netto accreditato nel mese in cui lo hai guadagnato. Uno scatto è una variazione che resta anche il mese dopo.'));
+}
+
+// ---------- Investimenti ----------
+// Piani di accumulo ancora attivi: ultima rata entro 45 giorni dall'ultimo movimento.
+function activePlans() {
+  const inv = investStats(state.txs), b = dataBounds(state.txs);
+  if (!b) return { list: [], monthly: 0 };
+  const limit = new Date(Date.parse(b.max) - 45 * 86400000).toISOString().slice(0, 10);
+  const list = inv.plans.filter((p) => p.last >= limit);
+  return { list, monthly: list.reduce((a, p) => a + p.typical, 0) };
+}
+// Nome di un piano: il fondo del dossier se la sigla del conto (es. "LE23") è stata collegata, altrimenti la causale.
+function planLabel(p, pf) {
+  const code = Object.keys(pf?.bankCodes || {}).find((c) => p.name.split(' ').includes(c));
+  return code ? `${prettyName(pf.bankCodes[code])} (${code})` : p.name.split(' ').map((w) => (/\d/.test(w) ? w : w.charAt(0) + w.slice(1).toLowerCase())).join(' ');
+}
+const prettyName = (n) => n.split(' ').map((w) => (/\d/.test(w) || w.length <= 3 ? w : w.charAt(0) + w.slice(1).toLowerCase())).join(' ');
+const SHADES = [1, 2, 3, 4, 5].map((i) => `var(--k-inv-${i})`);
+const goodBad = (v) => (v > 0 ? 'good' : v < 0 ? 'bad' : '');
+
+function renderInvest(main) {
+  const { from, to } = periodRange(), pf = portfolio(), wide = isWide();
+  const inv = investStats(state.txs, from, to), s = summarize(state.txs, from, to, { ignoreIncomplete: true }), rows = monthlySeries(state.txs, from, to, { ignoreIncomplete: true });
+  const plans = activePlans(), cands = toCheck(), pension = pensionCard();
+  const paidLegend = [{ name: 'Valore', color: COLORS.invest }, { name: 'Versato', color: 'var(--k-neutral)' }];
+  if (pf) {
+    main.append(cols('c12', lead(euro(pf.value), [h('strong', { class: goodBad(pf.gain) }, `${signed(pf.gain)}, ${sPct(pf.gainPct)}`), ` su ${euro(pf.paid)} versati`],
+      field('Piani di accumulo', plans.monthly ? `${euro(plans.monthly)} al mese` : 'nessuno attivo'), field('Ultimo rendiconto', longDate(pf.latest.periodEnd)), field(`Versato ${inThePeriod()}`, euro(inv.net))),
+    card('main-chart', title('Valore e versato', legend(paidLegend)), chart((box) => lineChart(box, { months: pf.series.map((x) => x.date.slice(0, 7)), height: wide ? 250 : 190, label: 'Valore e versato del dossier, fine di ogni trimestre', series: [
+      { name: 'Valore', color: COLORS.invest, area: true, values: pf.series.map((x) => x.value) }, { name: 'Versato', color: 'var(--k-neutral)', dash: true, values: pf.series.map((x) => x.paid) }],
+      extraTip: (i) => [{ name: 'guadagno', value: signed(pf.series[i].value - pf.series[i].paid) }] })))));
+    main.append(cols('c32', holdingsCard(pf), pension || plansCard(inv, pf)));
+  } else {
+    main.append(cols('c12', lead(euro(inv.net), `versati ${inThePeriod()}, al netto dei rimborsi`, field('Piani di accumulo', plans.monthly ? `${euro(plans.monthly)} al mese` : 'nessuno attivo'), field('Usciti dal conto', euro(inv.totalOut)), field('Rientrati', euro(inv.totalBack)), field('In media al mese', euro(inv.net / (s.months || 1)))),
+      card('main-chart', title('Versato nel tempo'), chart((box) => drawPaid(box, rows, wide ? 250 : 190)), source('Dal conto si vede quanto hai versato, non quanto vale. Carica i rendiconti titoli in Documenti per vedere anche il valore.'))),
+    pension || '');
+  }
+  if (cands.length) main.append(checkCard(cands));
+  if (!pf || pension) main.append(plansCard(inv, pf));
+
+  if (pf) { const box = h('div', { class: 'chart' }); main.append(onOpen(extra(`Versato dal conto ${inThePeriod()}: ${euro(inv.net)}`, h('div', { class: 'fields-in' }, field('Usciti dal conto', euro(inv.totalOut)), field('Rientrati', euro(inv.totalBack)), field('In media al mese', euro(inv.net / (s.months || 1))), field('Una tantum', euro(s.investedOneOff))), box,
+    h('p', { class: 'muted small' }, 'Tutti gli investimenti pagati dal conto, compresi quelli fuori dal dossier Intesa.')), () => drawPaid(box, rows, 200))); }
+  if (inv.oneOff.length) main.append(extra(`Versamenti una tantum (${inv.oneOff.length})`, h('p', { class: 'muted small' }, 'Bonifici e sottoscrizioni fuori dai piani, dal più grande. Tocca per correggere.'), h('div', { class: 'rows' }, ...inv.oneOff.slice(0, 25).map((t) => txRow(t, { withDate: true })))));
+  if (inv.byYear.length > 1) main.append(extra('Anno per anno', h('div', { class: 'table-wrap' }, h('table', { class: 'table' },
+    h('thead', {}, h('tr', {}, h('th', {}, 'Anno'), ...INVEST_CATEGORIES.map((c) => h('th', { class: 'num' }, c)), h('th', { class: 'num' }, 'Netto'))),
+    h('tbody', {}, ...inv.byYear.map((y) => h('tr', {}, h('td', {}, y.year), ...INVEST_CATEGORIES.map((c) => h('td', { class: 'num' }, euro(y.byCat[c] || 0))), h('td', { class: 'num' }, euro(y.net)))))))));
+  if (pf) main.append(portfolioCheck(pf));
+}
+const drawPaid = (box, rows, height) => lineChart(box, { months: rows.map((r) => r.month), bands: phaseBands(), height, label: 'Versato netto cumulato', series: [{ name: 'Versato', color: COLORS.invest, area: true, values: rows.map((r) => r.cumInvested) }], extraTip: (i) => [{ name: 'nel mese', value: euro(rows[i].invested) }] });
+
+function holdingsCard(pf) {
+  const list = pf.holdings.map((x, i) => ({ ...x, color: SHADES[Math.min(i, 4)] })).sort((a, b) => b.value - a.value).map((x, i) => ({ ...x, color: SHADES[Math.min(i, 4)] }));
+  const share = (x) => pct(pf.value ? x.value / pf.value : null);
+  const income = state.txs.filter((t) => t.date >= pf.reports[0].periodStart && t.category === 'Cedole e dividendi' && t.amount > 0).reduce((a, t) => a + t.amount, 0);
+  const dot = (x) => h('span', { class: 'legend-key', style: `background:${x.color}` });
+  return card('', title('Cosa hai'), splitBar(list.map((x) => ({ value: x.value, color: x.color }))),
+    isWide() ? h('div', { class: 'table-wrap' }, h('table', { class: 'table' }, h('thead', {}, h('tr', {}, h('th', {}, 'Strumento'), ...['Peso', 'Versato', 'Valore', 'Guadagno'].map((x) => h('th', { class: 'num' }, x)))),
+      h('tbody', {}, ...list.map((x) => h('tr', {}, h('td', {}, h('span', { class: 'legend-item strong' }, dot(x), prettyName(x.name)), h('div', { class: 'muted small' }, `${x.kind}${x.isin ? ` · ${x.isin}` : ''} · ${x.qty.toLocaleString('it-IT')} ${x.kind === 'fondo' ? 'quote' : 'pezzi'}`)),
+        h('td', { class: 'num' }, share(x)), h('td', { class: 'num' }, euro(x.paid)), h('td', { class: 'num' }, euro(x.value)), h('td', { class: `num ${goodBad(x.gain)}` }, signed(x.gain))))),
+      h('tfoot', {}, h('tr', {}, h('td', {}, 'Totale'), h('td', { class: 'num' }, '100%'), h('td', { class: 'num' }, euro(pf.paid)), h('td', { class: 'num' }, euro(pf.value)), h('td', { class: `num ${goodBad(pf.gain)}` }, signed(pf.gain))))))
+      : h('div', { class: 'rows' }, ...list.map((x) => h('div', { class: 'row' }, h('span', { class: 'hold-dot' }, dot(x)), h('span', { class: 'row-main' }, h('span', { class: 'row-name' }, prettyName(x.name)), h('span', { class: 'row-sub' }, `${share(x)} del totale, ${x.kind}`)), h('span', { class: 'row-end' }, h('span', { class: 'row-value' }, euro(x.value)), h('span', { class: `row-sub ${goodBad(x.gain)}` }, signed(x.gain)))))),
+    ...pf.closed.map((c) => h('p', { class: 'muted small' }, `${prettyName(c.name)}: non più in portafoglio (spostato con uno switch o rimborsato), ${c.paid < 0 ? `guadagno realizzato ${euro(-c.paid, 2)}` : `perdita realizzata ${euro(c.paid, 2)}`}, già compreso nel totale.`)),
+    source(`Dossier titoli al ${longDate(pf.latest.periodEnd)}.${income ? ` In più hai incassato ${euro(income)} di cedole e plusvalenze sul conto.` : ''}`));
+}
+
+// Fondo pensione: quello che entra ogni mese dalla busta paga. Dal conto non si vede.
+function pensionCard() {
+  const all = slips(), rows = all.filter((p) => p.tfrFund || p.pension || p.pensionEmployer);
+  if (!rows.length) return null;
+  const parts = [['TFR', 'tfrFund', 'var(--k-pens-1)'], ['Azienda', 'pensionEmployer', 'var(--k-pens-2)'], ['Tu', 'pension', 'var(--k-pens-3)']].map(([n, k, color]) => ({ n, k, color, value: sumOf(rows, k) }));
+  const digits = isWide() ? 2 : 0;
+  const left = sumOf(all, 'tfrCompany'), sum = (p) => parts.reduce((a, x) => a + (p[x.k] || 0), 0);
+  return card('', title('Fondo pensione'), big(euro(parts.reduce((a, p) => a + p.value, 0)), `versati ${inThePeriod()}, non passano dal conto`), splitBar(parts),
+    h('div', { class: 'fields-in' }, ...parts.map((p) => h('div', { class: 'field' }, h('span', { class: 'legend-item' }, h('span', { class: 'legend-key', style: `background:${p.color}` }), p.n), h('strong', {}, euro(p.value))))),
+    h('details', {}, h('summary', {}, 'Mese per mese'), h('div', { class: 'table-wrap' }, h('table', { class: 'table' }, h('thead', {}, h('tr', {}, h('th', {}, 'Mese'), ...parts.map((p) => h('th', { class: 'num' }, p.n)), h('th', { class: 'num' }, 'Totale'))),
+      h('tbody', {}, ...rows.slice().reverse().map((p) => h('tr', {}, h('td', {}, cap(slipLabel(p))), ...parts.map((x) => h('td', { class: 'num' }, euro(p[x.k] || 0, digits))), h('td', { class: 'num' }, euro(sum(p), digits)))))))),
+    source(`Fon.Te., dalle buste paga: sono i versamenti, non il valore della posizione.${left ? ` Altri ${euro(left)} di TFR sono rimasti in azienda.` : ''}`));
+}
+
+function plansCard(inv, pf) {
+  return card('', title('Piani di accumulo', inv.plans.length ? h('strong', {}, euro(inv.plans.reduce((a, p) => a + p.total, 0))) : null),
+    inv.plans.length ? h('div', { class: 'rows' }, ...inv.plans.map((p) => row({ look: ['repeat', 'investimenti'], name: planLabel(p, pf), sub: `${euro(p.typical)} a rata, ${plural(p.count, 'rata', 'rate')} · ${fmtDate(p.first).slice(3)} – ${fmtDate(p.last).slice(3)}`, value: euro(p.total) })))
+      : h('p', { class: 'muted' }, 'Nessun versamento ricorrente nel periodo. Se ne hai, controlla che i movimenti siano nella categoria “PAC e fondi”.'));
+}
+
+function checkCard(cands) {
+  return h('section', { class: 'card', id: 'invest-check' }, title('Bonifici grandi da controllare'),
+    h('p', { class: 'muted small' }, 'Sono soldi spostati verso un tuo conto per investire? Se sì contano come risparmio e non come spesa.'),
+    h('div', { class: 'cands' }, ...cands.slice(0, 30).map((t) => h('div', { class: 'cand' }, txRow(t, { withDate: true }),
+      h('div', { class: 'quick-btns' }, h('button', { class: 'btn primary', onclick: () => txDialog(t, 'Bonifici per investire') }, 'Investimento'),
+        h('button', { class: 'btn soft', onclick: async () => { t.investReviewed = true; t.categorizedAt = new Date().toISOString(); await db.putMany('tx', [t]); render(); } }, 'Non lo è'))))));
+}
+
+// Dossier titoli e conto a confronto: ogni sottoscrizione dovrebbe avere il suo addebito.
+function portfolioCheck(pf) {
+  const lastBank = state.txs.reduce((a, t) => (t.date > a ? t.date : a), ''), subsFromBank = pf.subscriptions - pf.switches;
+  const linkText = (mv) => {
+    if (mv.link?.type === 'bank') return `conto ${fmtDate(mv.link.tx.date)}`;
+    if (mv.link?.type === 'switch') return `switch ${mv.dir === 'out' ? 'verso' : 'da'} ${prettyName(mv.link.with.name)}`;
+    if (mv.link?.type === 'missing') return 'non trovato nel conto';
+    return 'fuori dagli estratti importati';
+  };
+  return extra(`Dossier e conto a confronto${pf.missing.length ? `: ${pf.missing.length} da controllare` : ''}`,
+    h('p', {}, `${pf.linked} versamenti su ${subsFromBank} ritrovati nel conto, stesso importo ed entro una settimana.`
+      + (pf.switches ? ` ${pf.switches === 1 ? 'Uno switch tra fondi' : `${pf.switches} switch tra fondi`}: passano da un fondo all'altro senza toccare il conto.` : '')),
+    pf.missing.length ? h('p', { class: 'warn small' }, `${pf.missing.length} movimenti del dossier non hanno un movimento corrispondente nel conto: ${pf.missing.map((m) => `${fmtDate(m.date)} ${prettyName(m.name)} ${euro(m.amount, 2)}`).join('; ')}. Controlla che la categoria sia giusta o che non manchi un estratto conto.`) : null,
+    pf.uncovered ? h('p', { class: 'muted small' }, `${pf.uncovered} movimenti cadono in periodi senza estratto conto importato.`) : null,
+    lastBank > pf.latest.periodEnd ? h('p', { class: 'muted small' }, pf.after.length
+      ? `Dopo il ${fmtDate(pf.latest.periodEnd)} il conto mostra ${pf.after.length} versamenti per ${euro(-pf.after.reduce((a, t) => a + t.amount, 0))}: entreranno nel prossimo rendiconto.`
+      : `Il conto arriva al ${fmtDate(lastBank)}, il dossier al ${fmtDate(pf.latest.periodEnd)}: il valore aggiornato arriva col prossimo rendiconto.`) : null,
+    pf.outside.length ? h('div', {}, h('h3', { class: 'subhead' }, 'Investimenti fuori dal dossier'),
+      h('p', { class: 'muted small' }, `Dal ${fmtDate(pf.reports[0].periodStart)} sono usciti dal conto ${euro(-pf.outside.reduce((a, t) => a + t.amount, 0))} per investire altrove (bonifici verso altri conti o broker): qui se ne vede solo l'uscita, non il valore.`),
+      h('div', { class: 'rows' }, ...pf.outside.map((t) => txRow(t, { withDate: true })))) : null,
+    pf.stampDuty ? h('p', { class: 'muted small' }, `Imposta di bollo sul dossier pagata dal conto: ${euro(pf.stampDuty, 2)}.`) : null,
+    h('details', {}, h('summary', {}, `Tutti i movimenti del dossier (${pf.moves.length})`),
+      h('div', { class: 'table-wrap' }, h('table', { class: 'table compact' },
+        h('thead', {}, h('tr', {}, h('th', {}, 'Data'), h('th', {}, 'Strumento'), h('th', { class: 'num' }, 'Importo'), h('th', {}, 'Nel conto'))),
+        h('tbody', {}, ...pf.moves.slice().reverse().map((m) => h('tr', {}, h('td', {}, fmtDate(m.date)), h('td', { class: 'wrap' }, `${prettyName(m.name)} · ${m.op.toLowerCase()}`),
+          h('td', { class: 'num' }, `${m.dir === 'out' ? '−' : ''}${euro(m.amount, 2)}`), h('td', { class: m.link?.type === 'missing' ? 'warn' : '' }, linkText(m)))))))));
 }
 
 // Correzione dei dati di un lavoro, o una nuova offerta. Si salvano solo i valori cambiati: gli altri
@@ -500,71 +1080,6 @@ function storePayslip(p) {
   state.meta.payslips[key] = data;
 }
 
-function renderPhases(main) {
-  const stats = phaseStats(state.stat, state.phases);
-  if (state.phases.length && state.txs.length) {
-    const best = stats.reduce((a, b) => (b.rate != null && (a == null || b.rate > a.rate) ? b : a), null);
-    main.append(h('section', { class: 'card' },
-      h('h2', {}, 'Confronto tra fasi'),
-      best ? h('p', { class: 'lead' }, `Hai risparmiato la quota più alta del tuo reddito da lavoro in “${best.name}”: ${pct(best.rate)}, cioè ${euro(best.workSavingsPerMonth)} al mese.`) : null,
-      h('p', { class: 'muted small' }, 'Risparmio e tasso guardano solo stipendi e compensi meno spese: aiuti di famiglia e rimborsi sono a parte, come gli investimenti una tantum.'),
-      h('div', { class: 'phase-cards' }, ...stats.map((p) => h('div', { class: `phase-card ${p === best ? 'best' : ''}` },
-        h('div', { class: 'phase-card-name' }, p.name),
-        h('div', { class: 'muted small' }, `${p.months} mesi${p === best ? ' · la migliore' : ''}`),
-        h('div', { class: 'phase-card-big' }, euro(p.workSavingsPerMonth)),
-        h('div', { class: 'muted small' }, 'risparmio dal lavoro al mese'),
-        h('dl', { class: 'kv' },
-          h('dt', {}, 'Tasso'), h('dd', {}, pct(p.rate)),
-          h('dt', {}, 'Retribuzione/mese'), h('dd', {}, euro(p.retributionPerMonth)),
-          h('dt', {}, 'Spese/mese'), h('dd', {}, euro(p.spendingPerMonth)),
-          h('dt', {}, 'PAC/mese'), h('dd', {}, euro(p.recurringPerMonth)),
-          h('dt', {}, 'Investito una tantum'), h('dd', {}, euro(p.investedOneOff)),
-          h('dt', {}, 'Entrate straordinarie'), h('dd', {}, euro(p.extra))))))));
-
-    const css = getComputedStyle(document.documentElement);
-    main.append(chartCard('Tasso di risparmio per fase', null, null, (box) => hBarChart(box, {
-      label: 'Tasso di risparmio per fase', color: css.getPropertyValue('--series-1').trim(),
-      format: (v) => pct(v),
-      items: stats.filter((p) => p.rate != null).map((p) => ({ label: p.name, value: p.rate, detail: `${euro(p.workSavingsPerMonth)} al mese dal lavoro` })),
-    })));
-
-    const groupCard = h('section', { class: 'card' },
-      h('h2', {}, 'Uscite al mese per gruppo'),
-      note('Casa = affitto e utenze. Essenziali = spesa, trasporti, auto, salute, tasse. Discrezionali = ristoranti, delivery, svago, shopping, abbonamenti, regali.'));
-    const c2 = css.getPropertyValue('--series-2').trim();
-    const draws = [];
-    const groupMax = Math.max(0, ...stats.flatMap((p) => GROUPS.map((g) => p.byGroup[g])));
-    for (const g of GROUPS) {
-      const box = h('div', { class: 'chart' });
-      groupCard.append(h('h3', { class: 'subhead' }, g), box);
-      draws.push(() => hBarChart(box, { label: `Uscite al mese, ${g}, per fase`, color: c2, max: groupMax,
-        items: stats.map((p) => ({ label: p.name, value: p.byGroup[g], detail: `${g}, al mese` })) }));
-    }
-    main.append(groupCard);
-    requestAnimationFrame(() => draws.forEach((f) => f()));
-
-    const allCats = [...new Set(stats.flatMap((p) => p.byCategory.map((c) => c.name)))];
-    const catVal = (p, name) => (p.byCategory.find((c) => c.name === name) || { perMonth: 0 }).perMonth;
-    allCats.sort((a, b) => stats.reduce((s, p) => s + catVal(p, b), 0) - stats.reduce((s, p) => s + catVal(p, a), 0));
-    main.append(h('section', { class: 'card' },
-      h('details', {}, h('summary', {}, 'Dettaglio per categoria (€/mese)'),
-        h('div', { class: 'table-wrap' }, h('table', { class: 'table sticky-col' },
-          h('thead', {}, h('tr', {}, h('th', {}, 'Categoria'), ...stats.map((p) => h('th', { class: 'num' }, p.name)))),
-          h('tbody', {}, ...allCats.map((c) => h('tr', {}, h('td', {}, c), ...stats.map((p) => h('td', { class: 'num' }, euro(catVal(p, c))))))))))));
-  }
-
-  // Editor delle fasi
-  const list = h('div', { class: 'phase-list' }, ...state.phases.slice().sort((a, b) => (a.start < b.start ? -1 : 1)).map((p) =>
-    h('div', { class: 'phase-row' },
-      h('div', {}, h('strong', {}, p.name), h('div', { class: 'muted' }, `${fmtDate(p.start)} – ${p.end ? fmtDate(p.end) : 'in corso'}`)),
-      h('button', { class: 'btn small', 'aria-label': `Modifica ${p.name}`, onclick: () => phaseDialog(p) }, 'Modifica'))));
-  main.append(h('section', { class: 'card' },
-    h('h2', {}, 'Le tue fasi'),
-    state.phases.length ? null : note('Aggiungi le fasi della tua vita (stage, assegno di ricerca, lavoro attuale...) con le date di inizio e fine: tutti i confronti partono da qui.'),
-    list,
-    h('button', { class: 'btn primary', onclick: () => phaseDialog(null) }, 'Aggiungi fase')));
-}
-
 function phaseDialog(p) {
   const name = h('input', { class: 'input', value: p?.name || '', required: true, placeholder: 'es. Stage a Milano' });
   const start = h('input', { class: 'input', type: 'date', value: p?.start || '', required: true });
@@ -588,208 +1103,75 @@ function phaseDialog(p) {
   } : null);
 }
 
-function filteredTxs() {
-  const { q, category, only } = state.filter;
-  const needle = q.trim() ? normText(q).trim() : '';
-  // Le rettifiche di Splitwise si vedono solo filtrando per categoria, così il saldo torna con la Panoramica.
-  return state.stat.filter((t) => {
-    if (t.virtual && !category) return false;
-    if (only === 'uncat' && t.category) return false;
-    if (category && t.category !== category) return false;
-    if (needle && !normText(`${t.op} ${t.details} ${t.category || ''} ${t.note || ''}`).includes(needle)) return false;
-    return true;
-  }).sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0));
-}
-
-function renderInvest(main) {
-  if (!state.txs.length) return emptyState(main);
-  const { from, to } = periodRange();
-  const inv = investStats(state.txs, from, to);
-  const s = summarize(state.txs, from, to, { ignoreIncomplete: true });
-  const series = monthlySeries(state.txs, from, to, { ignoreIncomplete: true });
-  const cands = investCandidates(state.txs);
-  main.append(h('div', { class: 'filters' }, periodSelect()));
-  const pf = portfolioStats(state.meta.portfolio, state.txs);
-  if (pf) main.append(portfolioCard(pf));
-  main.append(pensionCard(from, to) || '');
-  main.append(h('p', { class: 'muted small' }, pf
-    ? 'Da qui in giù tutto è ricavato dai movimenti del conto, nel periodo scelto: quanto hai versato e ritirato, compresi gli investimenti fuori dal dossier Intesa.'
-    : 'Tutto è ricavato dai movimenti del conto: vedi quanto hai versato e ritirato, non quanto valgono oggi gli investimenti. Importa i rendiconti titoli (scheda Dati) per vedere anche il valore.'));
-  if (cands.length) {
-    main.append(h('button', { class: 'banner', onclick: () => document.getElementById('invest-check')?.scrollIntoView({ behavior: 'smooth' }) },
-      cands.length === 1 ? '1 bonifico grande da verificare: potrebbero essere soldi spostati per investire' : `${cands.length} bonifici grandi da verificare: potrebbero essere soldi spostati per investire`, h('span', { 'aria-hidden': 'true' }, ' ↓')));
+// ---------- Scheda di un movimento ----------
+// Salva la categoria di un movimento e, se richiesto, la regola per quelli simili.
+async function assign(t, category, makeRule, pattern = suggestKeyword(t)) {
+  const now = new Date().toISOString();
+  if (!t.category && category) state.selected = null; // nel pannello passa al prossimo da sistemare
+  if (makeRule && pattern.trim() && category) {
+    const rule = { id: uid(), pattern: pattern.trim(), category, createdAt: now, updatedAt: now };
+    await db.putMany('rules', [rule]);
+    state.rules.unshift(rule);
+    // Il movimento da cui nasce la regola tiene la scelta anche se il testo della regola non lo copre.
+    t.category = category; t.categorySource = 'manual'; t.categorizedAt = now;
+    await db.putMany('tx', [t]);
+    const n = await recategorizeAll();
+    toast(n ? `Regola creata: ${plural(n + 1, 'movimento aggiornato', 'movimenti aggiornati')}.` : 'Salvato, con una regola per la prossima volta.');
+  } else {
+    t.category = category; t.categorySource = category ? 'manual' : 'none'; t.categorizedAt = now;
+    if (!category) { const r = categorize({ ...t, categorySource: 'none' }, state.rules); t.category = r.category; t.categorySource = r.categorySource; }
+    await db.putMany('tx', [t]);
+    toast('Salvato.');
   }
-  const months = s.months || 1;
-  const pac = inv.byCat['PAC e fondi'] || { out: 0, back: 0 };
-  const bon = inv.byCat['Bonifici per investire'] || { out: 0, back: 0 };
-  const ap = activePlans();
-  main.append(h('section', { class: 'tiles' },
-    statTile('PAC al mese', euro(ap.monthly), ap.list.length ? `${ap.list.length} piani attivi, rata tipica` : 'nessun piano attivo'),
-    statTile('Una tantum', euro(s.investedOneOff), 'sottoscrizioni e bonifici per investire nel periodo'),
-    statTile('Versato netto', euro(inv.net), `${euro(inv.totalOut)} versati, ${euro(inv.totalBack)} rientrati`),
-    statTile('Media investita al mese', euro(inv.net / months), `PAC e una tantum insieme, su ${s.months} mesi`),
-    statTile('PAC e fondi Intesa', euro(pac.out - pac.back), 'causale di investimento sul conto'),
-    statTile('Bonifici per investire', euro(bon.out - bon.back), 'verso broker o altri conti')));
-
-  const css = getComputedStyle(document.documentElement);
-  const c3 = css.getPropertyValue('--series-3').trim();
-  main.append(chartCard('Versato netto nel tempo', 'Somma progressiva di versamenti meno disinvestimenti. I gradini sono i bonifici da migliaia di euro, la pendenza costante sono i PAC.', null,
-    (box) => lineChart(box, { months: series.map((r) => r.month), bands: phaseBands(), label: 'Versato netto cumulato', series: [
-      { name: 'Versato netto', color: c3, area: true, values: series.map((r) => r.cumInvested) }],
-      extraTip: (i) => [{ name: 'nel mese', value: euro(series[i].invested) }] })));
-
-  main.append(h('section', { class: 'card' },
-    h('h2', {}, 'Piani di accumulo'),
-    inv.plans.length ? h('p', { class: 'muted' }, 'Versamenti con la stessa causale ripetuti almeno tre volte.') : note('Nessun versamento ricorrente riconosciuto in questo periodo. Se ne hai, controlla che i movimenti siano nella categoria “PAC e fondi”.'),
-    inv.plans.length ? h('div', { class: 'table-wrap' }, h('table', { class: 'table' },
-      h('thead', {}, h('tr', {}, h('th', {}, 'Piano'), h('th', {}, 'Periodo'), h('th', { class: 'num' }, 'Rate'), h('th', { class: 'num' }, 'Rata tipica'), h('th', { class: 'num' }, 'Totale'))),
-      h('tbody', {}, ...inv.plans.map((p) => h('tr', {},
-        h('td', { class: 'wrap' }, planLabel(p, pf)), h('td', {}, `${fmtDate(p.first).slice(3)} – ${fmtDate(p.last).slice(3)}`),
-        h('td', { class: 'num' }, String(p.count)), h('td', { class: 'num' }, euro(p.typical)), h('td', { class: 'num' }, euro(p.total))))),
-      h('tfoot', {}, h('tr', {}, h('td', {}, 'Totale PAC'), h('td', {}), h('td', { class: 'num' }, String(inv.plans.reduce((a, p) => a + p.count, 0))), h('td', {}),
-        h('td', { class: 'num' }, euro(inv.plans.reduce((a, p) => a + p.total, 0))))))) : null));
-
-  main.append(h('section', { class: 'card' },
-    h('h2', {}, 'Versamenti una tantum'),
-    h('p', { class: 'muted' }, 'Bonifici e sottoscrizioni che non fanno parte di un piano, dal più grande. Tocca per correggere.'),
-    inv.oneOff.length ? h('div', { class: 'tx-list' }, ...inv.oneOff.slice(0, 25).map((t) => txButton(t))) : h('p', { class: 'muted' }, 'Nessuno in questo periodo.')));
-
-  if (inv.byYear.length) {
-    main.append(h('section', { class: 'card' },
-      h('h2', {}, 'Per anno'),
-      h('div', { class: 'table-wrap' }, h('table', { class: 'table' },
-        h('thead', {}, h('tr', {}, h('th', {}, 'Anno'), ...INVEST_CATEGORIES.map((c) => h('th', { class: 'num' }, c)), h('th', { class: 'num' }, 'Netto'))),
-        h('tbody', {}, ...inv.byYear.map((y) => h('tr', {}, h('td', {}, y.year),
-          ...INVEST_CATEGORIES.map((c) => h('td', { class: 'num' }, euro(y.byCat[c] || 0))), h('td', { class: 'num' }, euro(y.net)))))))));
-  }
-
-  main.append(h('section', { class: 'card', id: 'invest-check' },
-    h('h2', {}, 'Bonifici grandi da verificare'),
-    note('Bonifici in uscita da 1.000 € in su non classificati come investimento. Se uno è un trasferimento verso un tuo conto per investire, segnalo: puoi anche creare una regola sul beneficiario o sull\'IBAN, così i prossimi vengono riconosciuti da soli.'),
-    cands.length ? h('div', { class: 'tx-list' }, ...cands.slice(0, 30).map((t) => h('div', { class: 'cand' },
-      txButton(t),
-      h('div', { class: 'btn-row' },
-        h('button', { class: 'btn small primary', onclick: () => txDialog(t, 'Bonifici per investire') }, 'È un investimento'),
-        h('button', { class: 'btn small', onclick: async () => { t.investReviewed = true; t.categorizedAt = new Date().toISOString(); await db.putMany('tx', [t]); render(); } }, 'Non lo è'))))) : h('p', { class: 'muted' }, 'Niente da verificare.')));
+  render();
 }
 
-// Nome di un piano: il fondo del dossier se la sigla del conto (es. "LE23") è stata collegata, altrimenti la causale.
-function planLabel(p, pf) {
-  const code = Object.keys(pf?.bankCodes || {}).find((c) => p.name.split(' ').includes(c));
-  return code ? `${prettyName(pf.bankCodes[code])} (${code})` : p.name.split(' ').map((w) => (/\d/.test(w) ? w : w.charAt(0) + w.slice(1).toLowerCase())).join(' ');
-}
-const prettyName = (n) => n.split(' ').map((w) => (/\d/.test(w) || w.length <= 3 ? w : w.charAt(0) + w.slice(1).toLowerCase())).join(' ');
-const signed = (v, d = 0) => `${v > 0 ? '+' : ''}${euro(v, d)}`;
-const sPct = (v) => `${v > 0 ? '+' : ''}${(v * 100).toLocaleString('it-IT', { maximumFractionDigits: 1, minimumFractionDigits: 1 })}%`;
-
-// Dossier titoli: valore dai rendiconti trimestrali, versamenti collegati ai movimenti del conto.
-function portfolioCard(pf) {
-  const css = getComputedStyle(document.documentElement);
-  const c1 = css.getPropertyValue('--series-1').trim();
-  const c3 = css.getPropertyValue('--series-3').trim();
-  const income = state.txs.filter((t) => t.date >= pf.reports[0].periodStart && t.category === 'Cedole e dividendi' && t.amount > 0)
-    .reduce((a, t) => a + t.amount, 0);
-  const lastBank = state.txs.reduce((a, t) => (t.date > a ? t.date : a), '');
-  const subsFromBank = pf.subscriptions - pf.switches;
-  const box = h('div');
-  box.append(h('section', { class: 'tiles' },
-    statTile(`Valore al ${fmtDate(pf.latest.periodEnd)}`, euro(pf.value), `dossier titoli, ${pf.holdings.length} strumenti`),
-    statTile('Versato netto nel dossier', euro(pf.paid), 'sottoscrizioni meno rimborsi'),
-    statTile('Guadagno', signed(pf.gain), `${sPct(pf.gainPct)} sul versato${income ? `, più ${euro(income)} di cedole e plusvalenze incassate sul conto` : ''}`)));
-
-  box.append(chartCard('Valore del dossier e versato', 'Fine di ogni trimestre, dai rendiconti titoli. Lo scarto tra le due linee è il guadagno o la perdita non realizzata.',
-    [{ name: 'Valore', color: c1 }, { name: 'Versato netto', color: c3 }],
-    (el) => lineChart(el, { months: pf.series.map((x) => x.date.slice(0, 7)), label: 'Valore e versato del dossier', series: [
-      { name: 'Valore', color: c1, values: pf.series.map((x) => x.value) },
-      { name: 'Versato netto', color: c3, values: pf.series.map((x) => x.paid) }],
-      extraTip: (i) => [{ name: 'guadagno', value: signed(pf.series[i].value - pf.series[i].paid) }] })));
-
-  box.append(h('section', { class: 'card' },
-    h('h2', {}, `Cosa c'è nel dossier al ${fmtDate(pf.latest.periodEnd)}`),
-    h('div', { class: 'table-wrap' }, h('table', { class: 'table stack' },
-      h('thead', {}, h('tr', {}, h('th', {}, 'Strumento'), h('th', { class: 'num' }, 'Valore'), h('th', { class: 'num' }, 'Versato'), h('th', { class: 'num' }, 'Guadagno'))),
-      h('tbody', {}, ...pf.holdings.map((x) => h('tr', {},
-        h('td', { class: 'wrap' }, prettyName(x.name), h('div', { class: 'muted small' }, `${x.kind}${x.isin ? ` · ${x.isin}` : ''} · ${x.qty.toLocaleString('it-IT')} ${x.kind === 'fondo' ? 'quote' : 'pezzi'}`)),
-        h('td', { class: 'num' }, euro(x.value)), h('td', { class: 'num' }, euro(x.paid)),
-        h('td', { class: 'num' }, signed(x.gain), h('div', { class: 'muted small' }, x.paid > 0 ? sPct(x.gain / x.paid) : ''))))),
-      h('tfoot', {}, h('tr', {}, h('td', {}, 'Totale'), h('td', { class: 'num' }, euro(pf.value)), h('td', { class: 'num' }, euro(pf.paid)), h('td', { class: 'num' }, signed(pf.gain)))))),
-    ...pf.closed.map((c) => h('p', { class: 'muted small' }, `${prettyName(c.name)}: non più in portafoglio (spostato con uno switch o rimborsato), ${c.paid < 0 ? `guadagno realizzato ${euro(-c.paid, 2)}` : `perdita realizzata ${euro(c.paid, 2)}`}, già compreso nel totale.`))));
-
-  const linkText = (mv) => {
-    if (mv.link?.type === 'bank') return `conto ${fmtDate(mv.link.tx.date)}`;
-    if (mv.link?.type === 'switch') return `switch ${mv.dir === 'out' ? 'verso' : 'da'} ${prettyName(mv.link.with.name)}`;
-    if (mv.link?.type === 'missing') return 'non trovato nel conto';
-    return 'fuori dagli estratti importati';
+function txForm(t, preset) {
+  const cat = categorySelect();
+  cat.value = preset || t.category || '';
+  const nc = newCategoryFields(t.amount > 0 ? 'entrata' : 'spesa');
+  nc.box.hidden = true;
+  cat.addEventListener('change', () => { nc.box.hidden = cat.value !== '__new__'; });
+  const noteBox = h('input', { class: 'input', value: t.note || '', placeholder: 'Facoltativa' });
+  const kw = suggestKeyword(t);
+  const makeRule = h('input', { type: 'checkbox', checked: goodKeyword(kw) && !t.category });
+  const pattern = h('input', { class: 'input', value: kw, placeholder: 'parola chiave, es. ESSELUNGA' });
+  const patternLabel = h('label', {}, 'Vale per i movimenti che contengono', pattern);
+  const preview = h('p', { class: 'muted small' });
+  const updatePreview = () => {
+    patternLabel.hidden = preview.hidden = !makeRule.checked;
+    if (!makeRule.checked || !pattern.value.trim()) { preview.textContent = 'Cambia solo questo movimento.'; return; }
+    const n = state.txs.filter((x) => x.categorySource !== 'manual' && matchesRule(normText(`${x.op} ${x.details}`), pattern.value)).length;
+    preview.textContent = `Ora sono ${n}, più quelli dei prossimi estratti conto.`;
   };
-  box.append(h('section', { class: 'card' },
-    h('h2', {}, 'Collegamento con l\'estratto conto'),
-    h('p', {}, `${pf.linked} versamenti su ${subsFromBank} ritrovati nel conto, stesso importo ed entro una settimana.`
-      + (pf.switches ? ` ${pf.switches === 1 ? 'Uno switch tra fondi' : `${pf.switches} switch tra fondi`}: passano da un fondo all'altro senza toccare il conto.` : '')),
-    pf.missing.length ? h('p', { class: 'warn small' }, `${pf.missing.length} movimenti del dossier non hanno un movimento corrispondente nel conto: ${pf.missing.map((m) => `${fmtDate(m.date)} ${prettyName(m.name)} ${euro(m.amount, 2)}`).join('; ')}. Controlla che la categoria sia giusta o che non manchi un estratto conto.`) : null,
-    pf.uncovered ? h('p', { class: 'muted small' }, `${pf.uncovered} movimenti cadono in periodi senza estratto conto importato.`) : null,
-    ...pf.gaps.map((g) => h('p', { class: 'warn small' }, `Manca il rendiconto titoli dal ${fmtDate(g.from)} al ${fmtDate(g.to)}: scaricalo dall'Archivio di Intesa e importalo.`)),
-    lastBank > pf.latest.periodEnd ? h('p', { class: 'muted small' }, pf.after.length
-      ? `Dopo il ${fmtDate(pf.latest.periodEnd)} il conto mostra ${pf.after.length} versamenti per ${euro(-pf.after.reduce((a, t) => a + t.amount, 0))}: entreranno nel prossimo rendiconto.`
-      : `Il conto arriva al ${fmtDate(lastBank)}, il dossier al ${fmtDate(pf.latest.periodEnd)}: il valore aggiornato arriva col prossimo rendiconto.`) : null,
-    pf.outside.length ? h('div', {},
-      h('h3', { class: 'subhead' }, 'Investimenti fuori dal dossier'),
-      h('p', { class: 'muted small' }, `Dal ${fmtDate(pf.reports[0].periodStart)} sono usciti dal conto ${euro(-pf.outside.reduce((a, t) => a + t.amount, 0))} per investire altrove (bonifici verso altri conti o broker): qui se ne vede solo l'uscita, non il valore.`),
-      h('div', { class: 'tx-list' }, ...pf.outside.map((t) => txButton(t)))) : null,
-    pf.stampDuty ? h('p', { class: 'muted small' }, `Imposta di bollo sul dossier pagata dal conto: ${euro(pf.stampDuty, 2)}.`) : null,
-    h('details', {},
-      h('summary', {}, `Tutti i movimenti del dossier (${pf.moves.length})`),
-      h('div', { class: 'table-wrap' }, h('table', { class: 'table compact moves' },
-        h('thead', {}, h('tr', {}, h('th', {}, 'Data'), h('th', {}, 'Strumento'), h('th', { class: 'num' }, 'Importo'), h('th', {}, 'Nel conto'))),
-        h('tbody', {}, ...pf.moves.slice().reverse().map((m) => h('tr', {},
-          h('td', {}, fmtDate(m.date)), h('td', { class: 'wrap' }, `${prettyName(m.name)} · ${m.op.toLowerCase()}`),
-          h('td', { class: 'num' }, `${m.dir === 'out' ? '−' : ''}${euro(m.amount, 2)}`),
-          h('td', { class: m.link?.type === 'missing' ? 'warn' : '' }, linkText(m))))))))));
-  return box;
+  pattern.addEventListener('input', updatePreview);
+  makeRule.addEventListener('change', updatePreview);
+  updatePreview();
+  const src = { manual: 'scelta da te', rule: 'da una tua regola', default: 'da una regola predefinita', bank: 'dalla banca', history: 'dallo storico', refund: 'dal pagamento stornato' }[t.categorySource] || '';
+  const sw = state.stat !== state.txs ? state.split?.links.get(t.id) : null;
+  const body = h('div', { class: 'form' },
+    h('div', { class: 'tx-detail' },
+      h('div', { class: 'wrap' }, t.op),
+      t.details ? h('div', { class: 'muted small wrap' }, t.details) : null,
+      t.bankCategory ? h('div', { class: 'muted small' }, `Categoria di Intesa: ${t.bankCategory}`) : null,
+      src && t.category ? h('div', { class: 'muted small' }, `Categoria ${src}`) : null,
+      sw ? h('div', { class: 'muted small' }, `Splitwise, ${sw.group.name}: “${sw.row.desc}”, ${euro(sw.row.cost, 2)}. ${sw.role === 'pareggio' ? 'È un pareggio: non conta come spesa.' : `Conta solo la tua quota, in “${sw.category}”.`}`) : null),
+    h('label', {}, 'Categoria', cat), nc.box,
+    h('label', { class: 'check' }, makeRule, 'Fai così anche la prossima volta'), patternLabel, preview,
+    h('label', {}, 'Nota', noteBox));
+  const save = async () => {
+    let category = cat.value || null;
+    if (category === '__new__') { category = await nc.create(); if (!category) return false; }
+    t.note = noteBox.value.trim() || undefined;
+    await assign(t, category, makeRule.checked, pattern.value);
+    return true;
+  };
+  return { body, save };
 }
 
-function txButton(t) {
-  const kind = categoryKind(t.category, t.amount);
-  const link = state.split?.links.get(t.id);
-  // La versione nei totali può avere un'altra categoria: la scheda lavora sempre sul movimento salvato.
-  const open = () => (t.virtual ? toast('Rettifica calcolata da Splitwise: porta la spesa alla tua quota.') : txDialog(state.txs.find((x) => x.id === t.id) || t));
-  return h('button', { class: 'tx', onclick: open },
-    h('div', { class: 'tx-main' },
-      h('div', { class: 'tx-title' }, t.op || t.details || '(senza descrizione)'),
-      h('div', { class: 'tx-sub' }, `${fmtDate(t.date)} · `, h('span', { class: `cat ${t.category ? '' : 'cat-none'} ${kind === 'escluso' ? 'cat-excl' : ''}` }, t.category || UNCATEGORIZED),
-        t.virtual ? ` · quota Splitwise, ${t.details}` : link ? (link.role === 'pareggio' ? ' · pareggio Splitwise' : ' · divisa su Splitwise') : '')),
-    h('div', { class: `tx-amount ${t.amount > 0 ? 'pos' : ''}` }, euro(t.amount, 2)));
-}
-
-function renderList(main) {
-  if (!state.txs.length) return emptyState(main);
-  const uncat = state.stat.filter((t) => !t.category).length;
-  const search = h('input', { class: 'input', type: 'search', placeholder: 'Cerca (esercente, causale, nota)', value: state.filter.q, 'aria-label': 'Cerca' });
-  search.addEventListener('input', () => { state.filter.q = search.value; state.listLimit = 150; drawItems(); });
-  const catSel = h('select', { class: 'select', 'aria-label': 'Categoria', onchange: (e) => { state.filter.category = e.target.value; state.listLimit = 150; drawItems(); } },
-    h('option', { value: '' }, 'Tutte le categorie'), ...CATEGORIES.map((c) => h('option', { value: c.name }, c.name)));
-  catSel.value = state.filter.category;
-  const chip = h('button', { class: `chip ${state.filter.only === 'uncat' ? 'on' : ''}`, 'aria-pressed': String(state.filter.only === 'uncat'),
-    onclick: () => { state.filter.only = state.filter.only === 'uncat' ? '' : 'uncat'; state.listLimit = 150; render(); } }, `Da categorizzare (${uncat})`);
-  const box = h('div', { class: 'tx-list' });
-  const summary = h('p', { class: 'muted' });
-  main.append(h('div', { class: 'filters list-filters' }, search, catSel, chip), summary, box);
-
-  function drawItems() {
-    const items = filteredTxs();
-    const tot = items.reduce((s, t) => s + t.amount, 0);
-    summary.textContent = `${items.length} movimenti · saldo ${euro(tot, 2)}`;
-    box.replaceChildren();
-    let lastMonth = '';
-    for (const t of items.slice(0, state.listLimit)) {
-      const mk = monthKey(t.date);
-      if (mk !== lastMonth) { box.append(h('div', { class: 'month-head' }, monthLabel(mk))); lastMonth = mk; }
-      box.append(txButton(t));
-    }
-    if (items.length > state.listLimit) {
-      box.append(h('button', { class: 'btn', onclick: () => { state.listLimit += 300; drawItems(); } }, `Mostra altri (${items.length - state.listLimit})`));
-    }
-  }
-  drawItems();
+function txDialog(t, preset) {
+  const form = txForm(t, preset);
+  openDialog(txName(t), h('div', {}, big(`${t.amount > 0 ? '+' : ''}${euro(t.amount, 2)}`, longDate(t.date)), form.body), form.save);
 }
 
 function categorySelect(withEmpty = true, withNew = true) {
@@ -822,134 +1204,101 @@ function newCategoryFields(defaultKind = 'spesa') {
   };
 }
 
-function txDialog(t, preset) {
-  const cat = categorySelect();
-  cat.value = preset || t.category || '';
-  const nc = newCategoryFields(t.amount > 0 ? 'entrata' : 'spesa');
-  nc.box.hidden = true;
-  cat.addEventListener('change', () => { nc.box.hidden = cat.value !== '__new__'; });
-  const note = h('input', { class: 'input', value: t.note || '', placeholder: 'Nota (facoltativa)' });
-  const kw = suggestKeyword(t);
-  const makeRule = h('input', { type: 'checkbox', checked: !!kw });
-  const pattern = h('input', { class: 'input', value: kw, placeholder: 'parola chiave, es. ESSELUNGA' });
-  const preview = h('p', { class: 'muted small' });
-  const updatePreview = () => {
-    if (!makeRule.checked || !pattern.value.trim()) { preview.textContent = 'Cambia solo questo movimento.'; return; }
-    const n = state.txs.filter((x) => x.categorySource !== 'manual' && matchesRule(normText(`${x.op} ${x.details}`), pattern.value)).length;
-    preview.textContent = `La regola si applicherà a ${n} movimenti, anche a quelli dei prossimi import.`;
-  };
-  pattern.addEventListener('input', updatePreview);
-  makeRule.addEventListener('change', updatePreview);
-  updatePreview();
-  const src = { manual: 'scelta manuale', rule: 'tua regola', default: 'regola predefinita', bank: 'categoria della banca', history: 'storico', refund: 'pagamento stornato', none: 'nessuna' }[t.categorySource] || '';
-  const swLink = state.stat !== state.txs ? state.split?.links.get(t.id) : null;
-  openDialog('Movimento', h('div', { class: 'form' },
-    h('div', { class: 'tx-detail' },
-      h('div', { class: `tx-amount big ${t.amount > 0 ? 'pos' : ''}` }, euro(t.amount, 2)),
-      h('div', {}, fmtDate(t.date)),
-      h('div', { class: 'tx-title' }, t.op),
-      h('div', { class: 'muted small wrap' }, t.details),
-      t.bankCategory ? h('div', { class: 'muted small' }, `Categoria Intesa: ${t.bankCategory}`) : null,
-      h('div', { class: 'muted small' }, `Assegnata da: ${src}`),
-      swLink ? h('div', { class: 'muted small' }, `Splitwise, ${swLink.group.name}: “${swLink.row.desc}”, ${euro(swLink.row.cost, 2)}. ${swLink.role === 'pareggio' ? 'È un pareggio: non conta come spesa.' : `Conta solo la tua quota, in “${swLink.category}”.`}`) : null),
-    h('label', {}, 'Categoria', cat),
-    nc.box,
-    h('label', { class: 'check' }, makeRule, 'Crea una regola per i movimenti simili'),
-    h('label', {}, 'Il testo contiene', pattern),
-    preview,
-    h('label', {}, 'Nota', note)),
-  async () => {
-    let newCat = cat.value || null;
-    if (newCat === '__new__') { newCat = await nc.create(); if (!newCat) return false; }
-    t.note = note.value.trim() || undefined;
-    if (makeRule.checked && pattern.value.trim() && newCat) {
-      const rule = { id: uid(), pattern: pattern.value.trim(), category: newCat, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
-      await db.putMany('rules', [rule]);
-      state.rules.unshift(rule);
-      // Il movimento da cui nasce la regola tiene la scelta anche se il testo della regola non lo copre.
-      t.category = newCat; t.categorySource = 'manual'; t.categorizedAt = new Date().toISOString();
-      await db.putMany('tx', [t]);
-      const n = await recategorizeAll();
-      toast(`Regola creata: ${n} movimenti aggiornati.`);
-    } else {
-      t.category = newCat; t.categorySource = newCat ? 'manual' : 'none'; t.categorizedAt = new Date().toISOString();
-      if (!newCat) { const r = categorize({ ...t, categorySource: 'none' }, state.rules); t.category = r.category; t.categorySource = r.categorySource; }
-      await db.putMany('tx', [t]);
-    }
-    render();
-    return true;
-  });
-}
-
-function renderImport(main) {
+// ---------- Impostazioni ----------
+function renderSettings(main) {
+  main.append(header('Impostazioni', { back: 'home', period: false }));
+  const cfg = state.meta.drive, sw = state.meta.splitwise, nt = state.meta.notify || {};
+  const days = state.meta.lastBackup ? Math.floor((Date.now() - Date.parse(state.meta.lastBackup)) / 86400000) : null;
   const b = dataBounds(state.txs);
-  const filePdf = h('input', { type: 'file', accept: '.pdf,application/pdf', multiple: true, hidden: true });
-  filePdf.addEventListener('change', async () => { const fs = [...filePdf.files]; filePdf.value = ''; if (fs.length) await importPdfs(fs); });
-  const fileExcel = h('input', { type: 'file', accept: '.xlsx,.xls,.csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel', hidden: true });
-  fileExcel.addEventListener('change', async () => { const f = fileExcel.files[0]; fileExcel.value = ''; if (f) await importExcel(f); });
-  const fileJson = h('input', { type: 'file', accept: '.json,application/json', hidden: true });
-  fileJson.addEventListener('change', async () => { const f = fileJson.files[0]; fileJson.value = ''; if (f) await importJson(f); });
-  const daysSinceBackup = state.meta.lastBackup ? Math.floor((Date.now() - Date.parse(state.meta.lastBackup)) / 86400000) : null;
-  const st = statementsSummary();
-
-  main.append(
-    h('section', { class: 'card' },
-      h('h2', {}, 'Documenti PDF'),
-      note('Scegli uno o più estratti conto e rendiconti titoli, anche tutti insieme: la PWA riconosce il tipo di documento e salta quelli già importati. Ogni estratto viene controllato con il saldo iniziale e finale, ogni rendiconto con il suo controvalore totale. Le conferme dei PAC e gli altri documenti degli investimenti vengono riconosciuti e saltati: i loro dati sono già nei rendiconti. Le buste paga vengono riconosciute e archiviate su Drive per mese: il lordo e le trattenute sono in Panoramica, il fondo pensione in Investimenti.'),
-      h('button', { class: 'btn primary', onclick: () => filePdf.click() }, 'Importa PDF'), filePdf,
-      h('div', { id: 'import-report' })),
-    expectedCard() || '', // append(null) scriverebbe "null" nella pagina
-    driveCard(),
-    splitwiseCard(),
-    h('section', { class: 'card' },
-      h('h2', {}, 'Excel della lista movimenti (facoltativo)'),
-      note('Serve solo per vedere i mesi non ancora coperti da un estratto conto. Quando poi importi l\'estratto conto dello stesso periodo, i movimenti già arrivati dall\'Excel vengono riconosciuti e non raddoppiano.'),
-      h('button', { class: 'btn', onclick: () => fileExcel.click() }, 'Importa Excel Intesa'), fileExcel),
-    h('section', { class: 'card' },
-      h('h2', {}, 'Regole, fasi e backup'),
-      h('p', { class: 'muted' }, 'Backup e file di regole hanno lo stesso formato: importarli più volte non crea doppioni.'),
-      h('div', { class: 'btn-row' },
-        h('button', { class: 'btn', onclick: () => fileJson.click() }, 'Importa backup o regole'), fileJson,
-        h('button', { class: 'btn', onclick: exportBackup, disabled: !state.txs.length }, 'Esporta backup')),
-      h('p', { class: `small ${daysSinceBackup == null || daysSinceBackup > 35 ? 'warn' : 'muted'}` },
-        state.meta.lastBackup ? `Ultimo backup: ${daysSinceBackup} giorni fa.` : 'Nessun backup ancora. I dati vivono solo in questo browser: esporta un backup e salvalo su Drive.')),
-    h('section', { class: 'card' },
-      h('h2', {}, 'Dati presenti'),
-      b ? h('p', {}, `${state.txs.length} movimenti dal ${fmtDate(b.min)} al ${fmtDate(b.max)}.`) : h('p', { class: 'muted' }, 'Nessun movimento.'),
-      st.list.length ? h('p', {}, `${st.list.length} estratti conto, dal ${fmtDate(st.list[0].startDate)} al ${fmtDate(st.list.at(-1).endDate)}.`) : null,
-      (() => { const pl = Object.values(state.meta.portfolio || {}).sort((a, b) => (a.periodEnd < b.periodEnd ? -1 : 1));
-        return pl.length ? h('p', {}, `${pl.length} rendiconti titoli, dal ${fmtDate(pl[0].periodStart)} al ${fmtDate(pl.at(-1).periodEnd)}.`) : null; })(),
-      (() => { const ps = Object.values(state.meta.payslips || {}).sort((a, b) => (a.month < b.month ? -1 : 1));
-        const unread = ps.filter((p) => p.gross == null).length;
-        return ps.length ? h('p', {}, `${ps.length} buste paga, da ${monthName(ps[0].month)} a ${monthName(ps.at(-1).month)}${unread ? ` (${unread} senza importi: formato non ancora letto)` : ''}.`) : null; })(),
-      ...st.gaps.map((g) => h('p', { class: 'warn small' }, `Manca l'estratto conto tra il ${fmtDate(g.from)} e il ${fmtDate(g.to)}: il saldo passa da ${euro(g.fromBalance, 2)} a ${euro(g.toBalance, 2)}. Scaricalo dall'Archivio e importalo.`)),
-      state.meta.imports.length ? h('table', { class: 'table compact' },
-        h('thead', {}, h('tr', {}, h('th', {}, 'Import'), h('th', {}, 'File'), h('th', { class: 'num' }, 'Nuovi'), h('th', { class: 'num' }, 'Doppioni'))),
-        h('tbody', {}, ...state.meta.imports.slice(-10).reverse().map((i) => h('tr', {},
-          h('td', {}, fmtDate(i.at.slice(0, 10))), h('td', { class: 'wrap' }, i.file), h('td', { class: 'num' }, String(i.added)), h('td', { class: 'num' }, String(i.duplicates))))))
-        : null));
+  const group = (id, ic, name, sub, late, body) => {
+    const box = h('details', { class: 'card setting', id, open: state.open.has(id) }, h('summary', { class: 'row' }, tile(ic, late ? 'warn' : 'grey'), h('span', { class: 'row-main' }, h('span', { class: 'row-name' }, name), h('span', { class: `row-sub ${late ? 'warn' : ''}` }, sub))), h('div', { class: 'setting-body' }, ...body));
+    box.addEventListener('toggle', () => { if (box.open) state.open.add(id); else state.open.delete(id); });
+    return box;
+  };
+  const left = [
+    group('drive', 'folder', 'Google Drive', cfg.clientId && cfg.folder ? (cfg.lastSync ? `Sincronizzato il ${fmtDate(cfg.lastSync.slice(0, 10))}` : 'Mai sincronizzato') : 'Non collegato', false, driveSettings()),
+    group('splitwise', 'users', 'Splitwise', sw.groups.length ? (sw.me ? plural(sw.groups.length, 'gruppo', 'gruppi') : 'Scegli il tuo nome') : 'Nessun gruppo', sw.groups.length && !sw.me, splitwiseSettings()),
+    group('notifiche', 'bell', 'Notifiche', nt.enabled ? 'Attive' : 'Spente', false, notifySettings()),
+    group('backup', 'shield', 'Backup', days == null ? 'Mai fatto' : days === 0 ? 'Fatto oggi' : `Ultimo: ${plural(days, 'giorno', 'giorni')} fa`, state.txs.length > 0 && (days == null || days > 35), backupSettings()),
+  ];
+  const right = [
+    group('sezioni-accese', 'grid', 'Sezioni', `${activeSections().length} accese su ${SECTIONS.length}`, false, [h('p', { class: 'muted small' }, 'Scegli quali vedere e in che ordine.'), h('div', { class: 'btn-row' }, h('button', { class: 'btn soft', onclick: () => { go('sezioni'); state.sorting = true; render(); } }, 'Scegli e riordina'))]),
+    group('categorie', 'tag', 'Categorie', `${CATEGORIES.length - customCategories().length} pronte, ${customCategories().length} tue`, false, categorySettings()),
+    group('regole', 'rule', 'Regole automatiche', plural(state.rules.length, 'regola tua', 'regole tue'), false, ruleSettings()),
+    group('dati', 'list', 'Dati presenti', b ? `${state.txs.length.toLocaleString('it-IT')} movimenti dal ${fmtDate(b.min)}` : 'Nessun movimento', false, dataSettings(b)),
+  ];
+  // La cache del service worker porta il nome della versione in uso.
+  const version = h('p', { class: 'source', id: 'app-version' }, 'I dati restano solo su questo dispositivo.');
+  globalThis.caches?.keys().then((k) => { const v = k.filter((x) => /^finanze-v\d+$/.test(x)).sort((a, c) => a.slice(9) - c.slice(9)).at(-1); if (v) version.textContent = `Versione ${v.slice(9)}. I dati restano solo su questo dispositivo.`; }).catch(() => {});
+  main.append(h('div', { class: 'cols c11 settings' }, h('div', { class: 'stack' }, ...left), h('div', { class: 'stack' }, ...right)), version);
 }
 
-// Prossimi estratti conto e rendiconti titoli, e notifiche sul telefono quando escono.
-function expectedCard() {
-  const list = expectedDocs();
-  if (!list.length) return null;
-  const nt = state.meta.notify || {};
-  const status = h('p', { class: 'muted small' }, notifyStatusText(nt));
-  return h('section', { class: 'card' },
-    h('h2', {}, 'Prossimi documenti'),
-    h('ul', {}, ...list.map((d) => h('li', { class: d.status === 'prossimo' ? '' : 'warn' }, d.text))),
-    h('p', { class: 'muted small' }, 'Il conto e il dossier hanno un documento a trimestre: la PWA sa quale aspettarsi dopo l\'ultimo che hai importato. Conferme dei PAC, valutazioni e rendiconto costi non servono ai calcoli e non vengono controllati.'),
-    'Notification' in window ? h('div', { class: 'btn-row' },
-      h('button', { class: 'btn', onclick: async () => { await enableNotifications(); status.textContent = notifyStatusText(state.meta.notify); } },
-        nt.enabled ? 'Ricontrolla le notifiche' : 'Avvisami con una notifica')) : null,
-    status);
+function backupSettings() {
+  const file = h('input', { type: 'file', accept: '.json,application/json', hidden: true });
+  file.addEventListener('change', async () => { const f = file.files[0]; file.value = ''; if (f) await importJson(f); });
+  return [h('p', { class: 'muted small' }, 'I dati vivono solo in questo browser: esporta un backup e salvalo su Drive. Serve anche per portarli su un altro dispositivo. Importarlo più volte non crea doppioni.'),
+    h('div', { class: 'btn-row' }, h('button', { class: 'btn primary', onclick: exportBackup, disabled: !state.txs.length }, 'Esporta backup'), h('button', { class: 'btn soft', onclick: () => file.click() }, 'Importa backup o regole'), file)];
+}
+
+function notifySettings() {
+  const status = h('p', { class: 'muted small' }, notifyStatusText(state.meta.notify));
+  return [h('p', { class: 'muted small' }, 'Un avviso quando dovrebbe essere uscito un nuovo estratto conto o rendiconto titoli.'),
+    'Notification' in window ? h('div', { class: 'btn-row' }, h('button', { class: 'btn soft', onclick: async () => { await enableNotifications(); status.textContent = notifyStatusText(state.meta.notify); } }, state.meta.notify?.enabled ? 'Ricontrolla le notifiche' : 'Avvisami con una notifica')) : null, status];
+}
+
+function dataSettings(b) {
+  const st = statementsSummary(), pl = Object.values(state.meta.portfolio || {}).sort((x, y) => (x.periodEnd < y.periodEnd ? -1 : 1)), ps = Object.values(state.meta.payslips || {}).sort((x, y) => (x.month < y.month ? -1 : 1));
+  const unread = ps.filter((p) => p.gross == null).length;
+  return [b ? h('p', { class: 'small' }, `${state.txs.length} movimenti dal ${fmtDate(b.min)} al ${fmtDate(b.max)}.`) : h('p', { class: 'muted small' }, 'Nessun movimento.'),
+    st.list.length ? h('p', { class: 'small' }, `${st.list.length} estratti conto, dal ${fmtDate(st.list[0].startDate)} al ${fmtDate(st.list.at(-1).endDate)}.`) : null,
+    pl.length ? h('p', { class: 'small' }, `${pl.length} rendiconti titoli, dal ${fmtDate(pl[0].periodStart)} al ${fmtDate(pl.at(-1).periodEnd)}.`) : null,
+    ps.length ? h('p', { class: 'small' }, `${ps.length} buste paga, da ${monthName(ps[0].month)} a ${monthName(ps.at(-1).month)}${unread ? ` (${unread} senza importi: formato non ancora letto)` : ''}.`) : null,
+    state.meta.imports.length ? h('details', {}, h('summary', {}, 'Ultimi caricamenti'), h('div', { class: 'table-wrap' }, h('table', { class: 'table compact' },
+      h('thead', {}, h('tr', {}, h('th', {}, 'Quando'), h('th', {}, 'File'), h('th', { class: 'num' }, 'Nuovi'), h('th', { class: 'num' }, 'Doppioni'))),
+      h('tbody', {}, ...state.meta.imports.slice(-10).reverse().map((i) => h('tr', {}, h('td', {}, fmtDate(i.at.slice(0, 10))), h('td', { class: 'wrap' }, i.file), h('td', { class: 'num' }, String(i.added)), h('td', { class: 'num' }, String(i.duplicates)))))))) : null,
+    h('h3', { class: 'subhead' }, 'Cancella tutto'), h('p', { class: 'muted small' }, 'Toglie movimenti, regole e fasi da questo dispositivo. Esporta prima un backup.'),
+    h('div', { class: 'btn-row' }, h('button', { class: 'btn danger', onclick: async () => {
+      if (!confirm('Cancellare tutti i dati da questo dispositivo?')) return;
+      for (const s of ['tx', 'rules', 'phases', 'meta']) await db.clear(s);
+      state.period = null; await load(); render(); toast('Dati cancellati.');
+    } }, 'Cancella tutti i dati'))];
+}
+
+function categorySettings() {
+  const nc = newCategoryFields(), used = new Map();
+  for (const t of state.txs) if (t.category) used.set(t.category, (used.get(t.category) || 0) + 1);
+  return [customCategories().length ? h('div', { class: 'rule-list' }, ...customCategories().map((c) => h('div', { class: 'rule' },
+    h('span', { class: 'row-main' }, h('span', { class: 'row-name' }, c.name), h('span', { class: 'row-sub' }, `${KIND_LABELS[c.kind]}${c.kind === 'entrata' && c.incomeType === 'lavoro' ? ', lavoro' : ''} · ${plural(used.get(c.name) || 0, 'movimento', 'movimenti')}`)),
+    h('button', { class: 'icon-btn', 'aria-label': `Elimina ${c.name}`, onclick: async () => {
+      if (used.get(c.name)) { toast('Prima sposta i suoi movimenti in un\'altra categoria.'); return; }
+      removeCustomCategory(c.name); await db.setMeta('customCategories', customCategories()); render();
+    } }, icon('trash', 18))))) : null,
+  nc.box, h('div', { class: 'btn-row' }, h('button', { class: 'btn soft', onclick: async () => { const n = await nc.create(); if (n) { toast(`Categoria “${n}” creata.`); render(); } } }, 'Crea categoria'))];
+}
+
+function ruleSettings() {
+  const pattern = h('input', { class: 'input', placeholder: 'es. ESSELUNGA' }), cat = categorySelect(false, false);
+  const add = async () => {
+    if (!pattern.value.trim()) { toast('Scrivi il testo da cercare.'); return; }
+    const r = { id: uid(), pattern: pattern.value.trim(), category: cat.value, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
+    await db.putMany('rules', [r]); state.rules.unshift(r);
+    const n = await recategorizeAll();
+    toast(`Regola aggiunta: ${n} movimenti aggiornati.`); render();
+  };
+  const line = (from, to, act) => h('div', { class: 'rule' }, h('span', { class: 'row-main' }, h('span', { class: 'mono' }, from), h('span', { class: 'row-sub' }, to)), act || null);
+  return [note('Vincono sulle regole pronte; le scelte fatte a mano su un singolo movimento vincono su tutto. Per i rimborsi con la tua ragazza crea una regola con il suo nome e la categoria “Rimborsi tra noi”: quello che ricevi riduce la spesa, quello che mandi la aumenta. Per i bonifici verso un tuo conto usato per investire usa l\'IBAN o il nome del beneficiario e la categoria “Bonifici per investire”.', 'Come funzionano'),
+    h('div', { class: 'form' }, h('label', {}, 'Se il movimento contiene', pattern), h('label', {}, 'mettilo in', cat)), h('div', { class: 'btn-row' }, h('button', { class: 'btn primary', onclick: add }, 'Aggiungi regola')),
+    h('div', { class: 'rule-list' }, ...state.rules.map((r) => line(r.pattern, r.category, h('button', { class: 'icon-btn', 'aria-label': `Elimina regola ${r.pattern}`, onclick: async () => {
+      await db.remove('rules', r.id); state.rules = state.rules.filter((x) => x.id !== r.id);
+      const n = await recategorizeAll(); toast(`Regola eliminata: ${n} movimenti aggiornati.`); render();
+    } }, icon('trash', 18))))),
+    h('details', {}, h('summary', {}, `Regole pronte (${DEFAULT_RULES.length})`), h('div', { class: 'rule-list' }, ...DEFAULT_RULES.map((r) => line(r.pattern instanceof RegExp ? String(r.pattern) : r.pattern.trim(), r.category))))];
 }
 
 function notifyStatusText(nt = {}) {
-  if (!('Notification' in window)) return 'Questo browser non supporta le notifiche: gli avvisi compaiono nella Panoramica quando apri l\'app.';
+  if (!('Notification' in window)) return 'Questo browser non supporta le notifiche: gli avvisi compaiono nella Home quando apri l\'app.';
   if (Notification.permission === 'denied') return 'Notifiche bloccate: riattivale dalle impostazioni del sito nel browser.';
-  if (!nt.enabled) return 'Gli avvisi compaiono comunque nella Panoramica quando apri l\'app.';
+  if (!nt.enabled) return 'Gli avvisi compaiono comunque nella Home quando apri l\'app.';
   return nt.periodic
     ? 'Notifiche attive: il telefono controlla circa una volta al giorno, anche ad app chiusa, e ti avvisa quando un documento dovrebbe essere uscito.'
     : 'Notifiche consentite, ma il controllo in background non è disponibile: installa l\'app sulla schermata Home (Chrome) e riprova. Intanto gli avvisi compaiono quando la apri.';
@@ -971,34 +1320,29 @@ async function enableNotifications() {
   await db.setMeta('notify', state.meta.notify);
 }
 
-function driveCard() {
+function driveSettings() {
   const cfg = state.meta.drive;
   const clientId = h('input', { class: 'input', value: cfg.clientId, placeholder: 'ID client OAuth, …apps.googleusercontent.com' });
   const folder = h('input', { class: 'input', value: cfg.folder, placeholder: 'Link della cartella Drive (con estratti conto e investimenti, anche in sottocartelle)' });
   const status = h('p', { class: 'muted small' }, cfg.lastSync ? `Ultima sincronizzazione: ${fmtDate(cfg.lastSync.slice(0, 10))}, ${Object.keys(cfg.files || {}).length} file letti.` : 'Mai sincronizzato.');
-  // La cache del service worker porta il nome della versione in uso.
-  const version = h('p', { class: 'muted small', id: 'app-version' });
-  globalThis.caches?.keys().then((k) => { const v = k.filter((x) => /^finanze-v\d+$/.test(x)).sort((a, b) => a.slice(9) - b.slice(9)).at(-1); if (v) version.textContent = `Versione dell'app: ${v.slice(9)}`; }).catch(() => {});
   const sort = h('input', { type: 'checkbox', checked: cfg.sort !== false });
   const save = async () => {
     cfg.sort = sort.checked;
     cfg.clientId = clientId.value.trim(); cfg.folder = folder.value.trim();
     await db.setMeta('drive', cfg);
   };
-  return h('section', { class: 'card' },
-    h('h2', {}, 'Cartella Google Drive'),
-    note('Indica la cartella principale (es. “finanze”). Sincronizza legge la cartella e le sue sottocartelle (tranne quelle che iniziano con _) e importa solo i PDF nuovi o cambiati. Se il riordino è attivo, i PDF messi a mano fuori posto vengono spostati nella cartella giusta e rinominati: quelli già in ordine non si toccano e niente viene cancellato. Quando importi PDF dal telefono, la PWA può anche archiviarli qui, già divisi per tipo: per riordinare e archiviare Google chiede il permesso di scrittura. Configurazione nel README, sezione “Google Drive”.'),
+  return [note('Indica la cartella principale (es. “finanze”). Sincronizza legge la cartella e le sue sottocartelle (tranne quelle che iniziano con _) e importa solo i PDF nuovi o cambiati. Se il riordino è attivo, i PDF messi a mano fuori posto vengono spostati nella cartella giusta e rinominati: quelli già in ordine non si toccano e niente viene cancellato. Quando importi PDF dal telefono, la PWA può anche archiviarli qui, già divisi per tipo: per riordinare e archiviare Google chiede il permesso di scrittura. Configurazione nel README, sezione “Google Drive”.', 'Come funziona'),
     h('div', { class: 'form' }, h('label', {}, 'ID client OAuth', clientId), h('label', {}, 'Cartella', folder),
       h('label', { class: 'check' }, sort, 'Riordina i file quando sincronizzo')),
     h('div', { class: 'btn-row' },
-      h('button', { class: 'btn primary', onclick: async () => { await save(); await syncDrive(); } }, 'Sincronizza'),
-      h('button', { class: 'btn', onclick: async () => { await save(); toast('Impostazioni salvate.'); } }, 'Salva')),
-    status, version);
+      h('button', { class: 'btn primary', onclick: async () => { await save(); await syncNow(); } }, 'Sincronizza'),
+      h('button', { class: 'btn soft', onclick: async () => { await save(); toast('Impostazioni salvate.'); render(); } }, 'Salva')),
+    status];
 }
 
 // Gruppi Splitwise importati: nome e tipo si correggono qui.
 const GROUP_TYPES = { casa: 'Casa', viaggio: 'Viaggio', misto: 'Spese miste e più viaggi', ignora: 'Non contare' };
-function splitwiseCard() {
+function splitwiseSettings() {
   const sw = state.meta.splitwise;
   const file = h('input', { type: 'file', accept: '.csv,text/csv', multiple: true, hidden: true });
   file.addEventListener('change', async () => {
@@ -1011,10 +1355,8 @@ function splitwiseCard() {
   me.value = sw.me || '';
   const count = h('input', { type: 'checkbox', checked: sw.count !== false, onchange: async () => { sw.count = count.checked; await db.setMeta('splitwise', sw); render(); } });
   const open = state.split?.open || [];
-  return h('section', { class: 'card', id: 'splitwise' },
-    h('h2', {}, 'Spese divise (Splitwise)'),
-    note('Su Splitwise apri un gruppo, ingranaggio, “Export as spreadsheet”, e importa qui il CSV oppure mettilo su Drive nella sottocartella “splitwise”: lo legge Sincronizza. Per aggiornare un gruppo basta esportarlo di nuovo. Il file non contiene il nome del gruppo: dagli un nome tu, per esempio “Vacanza al mare.csv”, oppure scrivilo qui con Modifica: alla sincronizzazione successiva anche il file su Drive prende quel nome.'),
-    h('div', { class: 'btn-row' }, h('button', { class: 'btn', onclick: () => file.click() }, 'Importa CSV di Splitwise'), file),
+  return [note('Su Splitwise apri un gruppo, ingranaggio, “Export as spreadsheet”, e importa qui il CSV oppure mettilo su Drive nella sottocartella “splitwise”: lo legge Sincronizza. Per aggiornare un gruppo basta esportarlo di nuovo. Il file non contiene il nome del gruppo: dagli un nome tu, per esempio “Vacanza al mare.csv”, oppure scrivilo qui con Modifica: alla sincronizzazione successiva anche il file su Drive prende quel nome.', 'Come funziona'),
+    h('div', { class: 'btn-row' }, h('button', { class: 'btn soft', onclick: () => file.click() }, 'Importa CSV di Splitwise'), file),
     sw.groups.length ? h('div', { class: 'form' }, h('label', {}, 'Su Splitwise sei', me),
       h('label', { class: 'check' }, count, 'Nei totali conta la mia quota, non quanto ho anticipato')) : null,
     sw.groups.length && !sw.me ? h('p', { class: 'warn small' }, 'Scegli il tuo nome per calcolare la tua quota.') : null,
@@ -1025,18 +1367,18 @@ function splitwiseCard() {
         h('div', {}, h('strong', {}, g.name), h('div', { class: 'muted small' }, `${GROUP_TYPES[g.type]} · ${fmtDate(d.from)} – ${fmtDate(d.to)} · ${g.rows.filter((r) => !r.payment).length} spese`),
           sw.me && !g.members.includes(sw.me) ? h('div', { class: 'warn small' }, 'In questo gruppo il tuo nome non c\'è: non viene contato.') : null,
           other.length ? h('div', { class: 'warn small' }, `Le spese in ${other.join(', ')} non sono contate.`) : null),
-        h('button', { class: 'btn small', 'aria-label': `Modifica ${g.name}`, onclick: () => groupDialog(g) }, 'Modifica'));
+        h('button', { class: 'btn soft small', 'aria-label': `Modifica ${g.name}`, onclick: () => groupDialog(g) }, 'Modifica'));
       if (g.type !== 'misto') return row;
       const trips = (g.trips || []).slice().sort((a, b) => (a.from < b.from ? 1 : -1));
       return h('div', {}, row, h('details', {}, h('summary', {}, `Viaggi in ${g.name} (${trips.length})`),
-        note('Riconosciuti da date, voli, alloggi e trasporti: controlla nomi e date. Le spese fuori dai viaggi contano nelle categorie di tutti i giorni. Quando aggiorni il gruppo, quelli già sistemati restano come sono.'),
+        note('Riconosciuti da date, voli, alloggi e trasporti: controlla nomi e date. Le spese fuori dai viaggi contano nelle categorie di tutti i giorni. Quando aggiorni il gruppo, quelli già sistemati restano come sono.', 'Come funziona'),
         ...trips.map((t) => h('div', { class: 'phase-row' }, h('div', {}, h('span', {}, t.name), h('div', { class: 'muted small' }, tripDatesText(t))),
-          h('button', { class: 'btn small', 'aria-label': `Modifica ${t.name}`, onclick: () => tripDialog(g, t) }, 'Modifica'))),
-        h('div', { class: 'btn-row' }, h('button', { class: 'btn small', onclick: () => tripDialog(g, null) }, 'Aggiungi un viaggio'))));
+          h('button', { class: 'btn soft small', 'aria-label': `Modifica ${t.name}`, onclick: () => tripDialog(g, t) }, 'Modifica'))),
+        h('div', { class: 'btn-row' }, h('button', { class: 'btn soft small', onclick: () => tripDialog(g, null) }, 'Aggiungi un viaggio'))));
     }),
     open.length ? h('details', {}, h('summary', {}, `Pareggi non trovati sul conto (${open.length})`),
       h('p', { class: 'muted small' }, 'Pagati in contanti o con un importo diverso. Se riconosci il movimento, mettilo in “Trasferimenti interni” per non contarlo come spesa.'),
-      h('ul', { class: 'small' }, ...open.map((o) => h('li', {}, `${fmtDate(o.row.date)}, ${o.group.name}: ${o.row.desc}, ${euro(o.row.cost, 2)}`)))) : null);
+      h('ul', { class: 'small' }, ...open.map((o) => h('li', {}, `${fmtDate(o.row.date)}, ${o.group.name}: ${o.row.desc}, ${euro(o.row.cost, 2)}`)))) : null];
 }
 
 function groupDialog(g) {
@@ -1077,7 +1419,7 @@ function tripDialog(g, source) {
   openDialog(source ? 'Viaggio' : 'Nuovo viaggio', h('div', { class: 'form' }, h('label', {}, 'Nome', name),
     ...(whole ? [] : [h('label', {}, 'Dal', from), h('label', {}, 'Al', to)]),
     h('label', {}, 'Album di Google Foto', album),
-    note('In Google Foto apri l\'album, Condividi, “Crea link”, e incollalo qui. Chi ha il link può vedere l\'album: nell\'app resta solo sul tuo dispositivo e nel backup.'),
+    note('In Google Foto apri l\'album, Condividi, “Crea link”, e incollalo qui. Chi ha il link può vedere l\'album: nell\'app resta solo sul tuo dispositivo e nel backup.', 'Dove trovo il link'),
     whole ? null : h('details', {}, h('summary', {}, 'Spese del viaggio'), h('p', { class: 'muted small' }, 'Spunta anche voli e alloggi prenotati nei mesi prima.'), box)), async () => {
     const link = album.value.trim() ? albumUrl(album.value) : '';
     if (!name.value.trim()) { toast('Scrivi un nome.'); return false; }
@@ -1118,7 +1460,7 @@ async function importSplitwise(files) {
   render();
   const parts = [done.nuovo && `${done.nuovo} nuovi`, done.aggiornato && `${done.aggiornato} aggiornati`, done.invariato && `${done.invariato} già presenti`].filter(Boolean);
   const text = [parts.length ? `Gruppi Splitwise: ${parts.join(', ')}.` : '', ...errors].filter(Boolean).join(' ');
-  $('#splitwise')?.append(h('div', { class: `report ${errors.length ? 'error' : ''}` }, text));
+  ($('#import-report') || $('#splitwise .setting-body'))?.append(h('div', { class: `report ${errors.length ? 'error' : ''}` }, text));
   toast(text);
   return ok;
 }
@@ -1155,6 +1497,7 @@ async function syncDrive() {
   const cfg = state.meta.drive;
   const fid = drive.folderIdFrom(cfg.folder);
   if (!cfg.clientId || !fid) { toast('Inserisci ID client e link della cartella.'); return; }
+  toast('Cerco documenti nuovi su Drive…');
   try {
     let sorting = cfg.sort !== false;
     const tokenValue = await drive.authorize(cfg.clientId, { write: sorting });
@@ -1220,7 +1563,7 @@ function uploadBox(uploads) {
   return h('div', { class: 'subform', id: 'upload-box' },
     h('p', {}, onDrive ? 'Di queste buste paga non è chiaro il mese: controllalo, poi le rinomino su Drive.' : ready
       ? `Vuoi archiviare ${uploads.length === 1 ? 'questo PDF' : 'questi PDF'} nella cartella Drive, già divisi per tipo e rinominati? Quelli già presenti vengono saltati.`
-      : `Configura la cartella Google Drive (qui sotto) per archiviare in automatico i PDF nelle cartelle giuste.`),
+      : `Collega la cartella Google Drive in Impostazioni per archiviare in automatico i PDF nelle cartelle giuste.`),
     h('details', {}, h('summary', {}, 'Dove finiscono'),
       list),
     slips.length ? checks : null,
@@ -1519,8 +1862,8 @@ async function importPdfs(files, { fromDrive = false, sorting = false } = {}) {
   $('#import-report').replaceChildren(h('div', { class: `report ${rows.some((r) => r.bad) ? 'error' : ''}` },
     h('strong', {}, `${added} movimenti nuovi da ${files.length} file${portfolioCount ? `, ${portfolioCount} rendiconti titoli` : ''}${payslips ? `, ${payslips} ${payslips === 1 ? 'busta paga' : 'buste paga'}` : ''}`),
     h('ul', {}, ...rows.map((r) => h('li', { class: r.bad ? 'warn' : '' }, r.label || r.file ? `${r.label || r.file}: ${r.text}` : r.text))),
-    gaps.length ? h('p', { class: 'warn small' }, (gaps.length === 1 ? 'Manca un estratto conto' : `Mancano ${gaps.length} estratti conto`) + ': vedi "Dati presenti".') : null,
-    uncat ? h('button', { class: 'btn primary', onclick: () => { state.filter = { q: '', category: '', only: 'uncat' }; go('list'); } }, `Categorizza ${uncat} movimenti`) : null,
+    gaps.length ? h('p', { class: 'warn small' }, (gaps.length === 1 ? 'Manca un estratto conto' : `Mancano ${gaps.length} estratti conto`) + ': vedi “Da controllare”.') : null,
+    uncat ? h('button', { class: 'btn primary', onclick: () => { toList({ only: 'uncat' }); } }, `Categorizza ${uncat} movimenti`) : null,
     uploads.length ? uploadBox(uploads) : null));
   return auto;
 }
@@ -1545,9 +1888,9 @@ async function importExcel(file) {
         parsed.skippedPending ? h('li', {}, `${parsed.skippedPending} non ancora contabilizzati, ignorati: arriveranno col prossimo import`) : null,
         parsed.skippedInvalid ? h('li', {}, `${parsed.skippedInvalid} righe senza data o importo ignorate`) : null,
         h('li', {}, uncat ? `${uncat} da categorizzare` : 'Tutti categorizzati')),
-      uncat ? h('button', { class: 'btn primary', onclick: () => { state.filter = { q: '', category: '', only: 'uncat' }; go('list'); } }, 'Categorizza ora') : null));
+      uncat ? h('button', { class: 'btn primary', onclick: () => { toList({ only: 'uncat' }); } }, 'Categorizza ora') : null));
   } catch (err) {
-    (report || $('#main')).replaceChildren(h('div', { class: 'report error' }, h('strong', {}, 'Import non riuscito. '), String(err.message || err)));
+    (report || $('#main')).prepend(h('div', { class: 'report error' }, h('strong', {}, 'Import non riuscito. '), String(err.message || err)));
   }
 }
 
@@ -1599,6 +1942,7 @@ async function importJson(file) {
       upgradeGroups(state.meta.splitwise.groups);
       await db.setMeta('splitwise', state.meta.splitwise);
     }
+    if (data.meta?.ui && (data.meta.ui.updatedAt || '') > (state.meta.ui.updatedAt || '')) { state.meta.ui = data.meta.ui; await db.setMeta('ui', data.meta.ui); }
     if (data.meta?.payslips) { state.meta.payslips = { ...data.meta.payslips, ...state.meta.payslips }; await db.setMeta('payslips', state.meta.payslips); }
     if (data.meta?.statements) { state.meta.statements = { ...data.meta.statements, ...state.meta.statements }; await db.setMeta('statements', state.meta.statements); }
     await recategorizeAll();
@@ -1616,7 +1960,7 @@ async function exportBackup() {
   const data = {
     app: APP_ID, version: 1, exportedAt: new Date().toISOString(),
     transactions: state.txs, rules: state.rules, phases: state.phases,
-    meta: { historyCutoff: state.meta.historyCutoff, customCategories: customCategories(), portfolio: state.meta.portfolio, payslips: state.meta.payslips, contracts: state.meta.contracts, splitwise: state.meta.splitwise, statements: state.meta.statements },
+    meta: { historyCutoff: state.meta.historyCutoff, customCategories: customCategories(), portfolio: state.meta.portfolio, payslips: state.meta.payslips, contracts: state.meta.contracts, splitwise: state.meta.splitwise, statements: state.meta.statements, ui: state.meta.ui },
   };
   const name = `finanze-backup-${new Date().toISOString().slice(0, 10)}.json`;
   const file = new File([JSON.stringify(data)], name, { type: 'application/json' });
@@ -1635,60 +1979,11 @@ async function exportBackup() {
   render();
 }
 
-function renderRules(main) {
-  const pattern = h('input', { class: 'input', placeholder: 'Il testo contiene, es. ESSELUNGA o il nome di chi ti rimborsa' });
-  const cat = categorySelect(false, false);
-  const nc = newCategoryFields();
-  const used = new Map();
-  for (const t of state.txs) if (t.category) used.set(t.category, (used.get(t.category) || 0) + 1);
-  main.append(h('section', { class: 'card' },
-    h('h2', {}, 'Le tue categorie'),
-    note('Si aggiungono a quelle predefinite. Puoi crearle anche dalla scheda di un movimento, scegliendo “+ Nuova categoria…”.'),
-    customCategories().length ? h('div', { class: 'rule-list' }, ...customCategories().map((c) => h('div', { class: 'rule' },
-      h('span', {}, c.name), h('span', { class: 'muted small' }, KIND_LABELS[c.kind] + (c.kind === 'entrata' && c.incomeType === 'lavoro' ? ', lavoro' : '')),
-      h('span', { class: 'muted small' }, `${used.get(c.name) || 0} movimenti`),
-      h('button', { class: 'btn small ghost', onclick: async () => {
-        if (used.get(c.name)) return toast('Prima sposta i suoi movimenti in un\'altra categoria.');
-        removeCustomCategory(c.name); await db.setMeta('customCategories', customCategories()); render();
-      } }, 'Elimina')))) : h('p', { class: 'muted' }, 'Nessuna categoria personale.'),
-    nc.box,
-    h('button', { class: 'btn', onclick: async () => { const n = await nc.create(); if (n) { toast(`Categoria “${n}” creata.`); render(); } } }, 'Crea categoria')));
-  main.append(
-    h('section', { class: 'card' },
-      h('h2', {}, 'Le tue regole'),
-      note('Vincono sulle regole predefinite; le scelte fatte a mano su un singolo movimento vincono su tutto. Per i rimborsi con la tua ragazza crea una regola con il suo nome e la categoria “Rimborsi tra noi”: quello che ricevi riduce la spesa, quello che mandi la aumenta. Per i bonifici verso un tuo conto usato per investire, crea una regola con l\'IBAN o il nome del beneficiario e la categoria “Bonifici per investire”: diventano risparmio investito, non spesa.'),
-      h('div', { class: 'form inline' }, pattern, cat,
-        h('button', { class: 'btn primary', onclick: async () => {
-          if (!pattern.value.trim()) return toast('Scrivi il testo da cercare.');
-          const r = { id: uid(), pattern: pattern.value.trim(), category: cat.value, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
-          await db.putMany('rules', [r]); state.rules.unshift(r);
-          const n = await recategorizeAll();
-          toast(`Regola aggiunta: ${n} movimenti aggiornati.`); render();
-        } }, 'Aggiungi')),
-      state.rules.length ? h('div', { class: 'rule-list' }, ...state.rules.map((r) => h('div', { class: 'rule' },
-        h('span', { class: 'mono' }, r.pattern), h('span', { 'aria-hidden': 'true' }, '→'), h('span', {}, r.category),
-        h('button', { class: 'btn small ghost', 'aria-label': `Elimina regola ${r.pattern}`, onclick: async () => {
-          await db.remove('rules', r.id); state.rules = state.rules.filter((x) => x.id !== r.id);
-          const n = await recategorizeAll(); toast(`Regola eliminata: ${n} movimenti aggiornati.`); render();
-        } }, 'Elimina')))) : h('p', { class: 'muted' }, 'Nessuna regola personale.')),
-    h('section', { class: 'card' },
-      h('details', {}, h('summary', {}, `Regole predefinite (${DEFAULT_RULES.length})`),
-        h('div', { class: 'rule-list' }, ...DEFAULT_RULES.map((r) => h('div', { class: 'rule' }, h('span', { class: 'mono' }, r.pattern instanceof RegExp ? String(r.pattern) : r.pattern.trim()), h('span', { 'aria-hidden': 'true' }, '→'), h('span', {}, r.category)))))),
-    h('section', { class: 'card' },
-      h('h2', {}, 'Zona pericolosa'),
-      h('p', { class: 'muted' }, 'Cancella tutti i movimenti, le regole e le fasi da questo dispositivo. Esporta prima un backup.'),
-      h('button', { class: 'btn danger', onclick: async () => {
-        if (!confirm('Cancellare tutti i dati da questo dispositivo?')) return;
-        for (const s of ['tx', 'rules', 'phases', 'meta']) await db.clear(s);
-        await load(); render(); toast('Dati cancellati.');
-      } }, 'Cancella tutti i dati')));
-}
-
-// ---------- Dialog generico ----------
-function openDialog(title, body, onSave, onDelete) {
+// ---------- Finestre ----------
+function openDialog(name, body, onSave, onDelete) {
   const dlg = $('#dialog');
   dlg.replaceChildren(h('form', { method: 'dialog', class: 'dialog-inner' },
-    h('h2', { tabindex: '-1', autofocus: true }, title), h('div', { class: 'dialog-body' }, body),
+    h('h2', { tabindex: '-1', autofocus: true }, name), h('div', { class: 'dialog-body' }, body),
     h('div', { class: 'btn-row end dialog-actions' },
       onDelete ? h('button', { class: 'btn danger', type: 'button', onclick: async () => { if (await onDelete()) dlg.close(); } }, 'Elimina') : null,
       h('button', { class: 'btn ghost', value: 'cancel', formnovalidate: true }, 'Annulla'),
@@ -1701,41 +1996,33 @@ function openDialog(title, body, onSave, onDelete) {
   });
   dlg.showModal();
 }
+// Finestra di sola scelta: si chiude scegliendo, con la X o toccando fuori.
+function openSheet(name, body) {
+  const dlg = $('#dialog');
+  dlg.replaceChildren(h('div', { class: 'dialog-inner sheet' }, h('div', { class: 'sheet-head' }, h('h2', { tabindex: '-1', autofocus: true }, name), h('button', { class: 'icon-btn', 'aria-label': 'Chiudi', onclick: closeDialog }, icon('close', 20))), h('div', { class: 'dialog-body' }, body)));
+  dlg.showModal();
+}
+const closeDialog = () => $('#dialog').close();
 
 // ---------- Avvio ----------
-function go(view) {
-  // Il tasto Indietro di Android riporta alla Panoramica prima di chiudere l'app.
-  if (view !== state.view) {
-    if (view === 'overview' && history.state?.fromOverview) history.back();
-    else if (state.view === 'overview') history.pushState({ fromOverview: true }, '', `#${view}`);
-    else history.replaceState(history.state, '', `#${view}`);
-  }
-  state.view = view;
-  render();
-  window.scrollTo(0, 0);
-}
-
-function viewFromHash() {
-  const v = location.hash.slice(1);
-  if (['import', 'rules'].includes(v)) return 'data';
-  return ['overview', 'phases', 'invest', 'list', 'data'].includes(v) ? v : 'overview';
-}
-
 async function init() {
-  document.querySelectorAll('.tab').forEach((b) => b.addEventListener('click', () => go(b.dataset.view)));
-  state.view = viewFromHash();
+  Object.assign(state, parseRoute(location.hash.slice(1)));
+  history.scrollRestoration = 'manual';
+  history.replaceState({ trail: history.state?.trail || [currentRoute()] }, '', `#${currentRoute()}`);
   window.addEventListener('popstate', () => {
-    const v = viewFromHash();
-    if (v === state.view) return;
-    state.view = v; render(); window.scrollTo(0, 0);
+    const { view, arg } = parseRoute(location.hash.slice(1)), route = routeOf(view, arg);
+    if (route === currentRoute()) return;
+    scrolls.set(currentRoute(), window.scrollY);
+    if ($('#dialog').open) closeDialog();
+    show(route, scrolls.get(route) || 0);
   });
+  $('#dialog').addEventListener('click', (e) => { if (e.target === e.currentTarget && e.currentTarget.querySelector('.sheet')) closeDialog(); });
   await load();
   db.requestPersistence();
   render();
   // Su Android la barra degli indirizzi e la tastiera cambiano solo l'altezza: si ridisegna solo se cambia la larghezza.
   let rt, lastW = window.innerWidth;
-  window.addEventListener('resize', () => { if (window.innerWidth === lastW) return; lastW = window.innerWidth; clearTimeout(rt); rt = setTimeout(() => { if (['overview', 'phases', 'invest'].includes(state.view)) render(); }, 200); });
-  window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', render);
+  window.addEventListener('resize', () => { if (window.innerWidth === lastW) return; lastW = window.innerWidth; clearTimeout(rt); rt = setTimeout(render, 200); });
   if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
   // Dopo l'installazione sulla schermata Home il controllo in background può diventare disponibile: riprova in silenzio.
   if (state.meta.notify?.enabled && !state.meta.notify.periodic && 'Notification' in window && Notification.permission === 'granted') enableNotifications().catch(() => {});
