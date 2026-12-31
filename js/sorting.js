@@ -3,7 +3,7 @@
 // che comincia già con una data non si tocca. Non si cancella mai niente.
 import { isArchivedPayslip } from './payslip.js';
 
-export const MANAGED = ['estratti conto', 'investimenti', 'buste paga'];
+export const MANAGED = ['estratti conto', 'investimenti', 'buste paga', 'fondo pensione'];
 const PAY = 'buste paga', INV = 'investimenti';
 const DATED = /^(20\d\d\b|\d{2}-\d{2}-20\d\d)/;
 
@@ -15,7 +15,7 @@ export function maybeMisplaced(f) {
   const [top] = f.path;
   if (!MANAGED.includes(top)) return true;
   if (top === INV) return f.path.length < 2;
-  return top === PAY && !isArchivedPayslip(f.name);
+  return top === PAY && (f.path.length < 2 || !isArchivedPayslip(f.name)); // sciolte, senza la cartella del datore
 }
 
 /**
@@ -25,7 +25,7 @@ export function maybeMisplaced(f) {
  */
 export function sortPlan(f, target) {
   const top = target.folder[0];
-  const inPlace = f.path[0] === top && (top !== INV || f.path.length > 1);
+  const inPlace = f.path[0] === top && (f.path.length >= Math.min(target.folder.length, 2));
   const nameOk = target.payslip ? isArchivedPayslip(f.name) : DATED.test(f.name);
   const undated = !DATED.test(target.name); // data non trovata nel documento: meglio tenere il nome originale
   const rename = !nameOk && (!!target.payslip || !undated);

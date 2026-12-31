@@ -82,6 +82,7 @@ export async function detectPdfType(doc) {
   if (/State Street Bank|Eurizon Capital SGR|Gentile Sottoscrittore/.test(text)) return 'conferma-fondi';
   if (/Indice dei Fondi|IN QUESTO NUMERO/.test(text)) return 'newsletter';
   if (isPayslip(text)) return 'busta-paga';
+  if (/FON\.?TE\b|fondofonte/i.test(text) && /modulo di adesione/i.test(text)) return 'adesione-fondo-pensione';
   return 'altro';
 }
 

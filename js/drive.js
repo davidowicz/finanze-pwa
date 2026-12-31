@@ -115,6 +115,8 @@ export async function ensureFolder(rootId, path, accessToken, cache = new Map())
 // File PDF già presenti in una cartella (nome e dimensione), per non caricare doppioni.
 export const listFolderFiles = (folderId, accessToken) => children(folderId, accessToken, "mimeType = 'application/pdf'");
 
+export const listFolders = (folderId, accessToken) => children(folderId, accessToken, `mimeType = '${FOLDER}'`);
+
 export const folderName = async (id, accessToken) => (await api(`/files/${encodeURIComponent(id)}?fields=name&supportsAllDrives=true`, accessToken)).name;
 
 // Sposta e/o rinomina un file già su Drive (stesso ID e stesso contenuto).

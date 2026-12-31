@@ -3,7 +3,8 @@
 //   estratti conto/                         31-12-2025_Estratto conto.pdf
 //   investimenti/rendiconti titoli/         2025-12-31 Rendiconto titoli 4T2025.pdf
 //   investimenti/conferme PAC e switch/     2026-01-09 PAC riepilogo 4T2025 - Next2.0 Divers 70 G.pdf
-//   buste paga/                             2026-10 Busta paga.pdf
+//   buste paga/<datore>/                    2026-10 Busta paga.pdf
+//   fondo pensione/                         adesione a Fon.Te., con il suo nome
 //   investimenti/sottoscrizioni e certificati/, valutazioni portafoglio/, costi e oneri/, altro/
 import { pdfLines } from './intesa-pdf.js';
 import { MONTHS, payslipTarget } from './payslip.js';
@@ -36,6 +37,7 @@ export async function driveTarget(doc, type, parsed, isinNames = {}, originalNam
     const [y, m, d] = parsed.endDate.split('-');
     return { folder: ['estratti conto'], name: `${d}-${m}-${y}_Estratto conto.pdf`, label: 'estratto conto' };
   }
+  if (type === 'adesione-fondo-pensione') return { folder: ['fondo pensione'], name: originalName, label: 'adesione al fondo pensione' };
   if (type === 'busta-paga') return payslipTarget(parsed);
   if (type === 'rendiconto-titoli') {
     return { folder: [INV, 'rendiconti titoli'], name: `${parsed.periodEnd} Rendiconto titoli ${quarter(parsed.periodEnd)}.pdf`, label: 'rendiconto titoli' };

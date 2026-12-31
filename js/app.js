@@ -3,7 +3,7 @@ import { parseIntesaWorkbook, suggestKeyword, normText } from './intesa.js';
 import { parseIntesaPdf, openPdf, pdfLines, detectPdfType, INVEST_DOC_LABELS } from './intesa-pdf.js';
 import { parseRendicontoTitoli, portfolioStats } from './portfolio.js';
 import { driveTarget, finalName } from './docnames.js';
-import { payslipPeriod, payslipTarget, isArchivedPayslip, periodFromName, monthName, validMonth, PAYSLIP_KINDS } from './payslip.js';
+import { payslipPeriod, payslipTarget, isArchivedPayslip, periodFromName, payslipAmounts, payslipEmployer, matchesEmployer, payslipKey, payslipRows, READER, monthName, validMonth, PAYSLIP_KINDS } from './payslip.js';
 import { MANAGED, stamp, maybeMisplaced, sortPlan } from './sorting.js';
 import { md5 } from './md5.js';
 import './expected.js'; // definisce globalThis.FinanzeExpected (condiviso col service worker)
@@ -63,6 +63,7 @@ async function load() {
     statements: await db.getMeta('statements', {}),
     drive: await db.getMeta('drive', { clientId: '', folder: '', files: {}, lastSync: null }),
     portfolio: await db.getMeta('portfolio', {}),
+    payslips: await db.getMeta('payslips', {}),
     notify: await db.getMeta('notify', {}),
   };
 }
@@ -199,6 +200,7 @@ function renderOverview(main) {
       { name: 'Investimenti', color: c3, values: series.map((r) => r.invested) },
       { name: 'Entrate straordinarie', color: c4, values: series.map((r) => r.extra) }] })));
   main.append(salaryCard(from, to, c1));
+  main.append(payslipCard(from, to) || '');
   main.append(chartCard('Risparmio accumulato', 'Entrate meno spese dall\'inizio del periodo, e la parte spostata in investimenti (importi versati, non il valore di mercato).',
     [{ name: 'Risparmio totale', color: c1 }, { name: 'Di cui investito', color: c3 }],
     (box) => lineChart(box, { months: ms, bands, label: 'Risparmio accumulato e parte investita', series: [
@@ -257,6 +259,63 @@ function salaryCard(from, to, color) {
         h('div', { class: 'small' }, e.from != null ? `${euro(e.from, 2)} → ${euro(e.to, 2)}${delta(e)}` : euro(e.to, 2))))));
   }
   return card;
+}
+
+// Buste paga: dal lordo al netto, mese per mese, e l'accredito corrispondente sul conto.
+const payslipsIn = (from, to) => payslipRows(state.meta.payslips, state.txs).filter((p) => (!from || `${p.month}-28` >= from) && (!to || `${p.month}-01` <= to));
+const slipLabel = (p) => (p.kind === 'mensile' ? monthLabel(p.month) : `${p.kind === 'tredicesima' ? '13ª' : '14ª'} ${p.month.slice(0, 4)}`);
+
+function payslipCard(from, to) {
+  const rows = payslipsIn(from, to);
+  if (!rows.length) return null;
+  const tot = (k) => rows.reduce((a, p) => a + p[k], 0);
+  const gross = tot('gross'), share = (v) => pct(gross ? v / gross : null);
+  const status = (p) => (p.status === 'ok' ? fmtDate(p.tx.date) : p.status === 'atteso' ? 'non ancora importato' : 'non trovato');
+  const cols = [['gross', 'Lordo'], ['inps', 'Contributi'], ['tax', 'Tasse'], ['pension', 'Fon.Te.'], ['other', 'Altro'], ['net', 'Netto']];
+  return h('section', { class: 'card', id: 'payslips' }, h('h2', {}, 'Dal lordo al netto'),
+    note('Dalle buste paga del periodo. “Fon.Te.” è solo la quota trattenuta a te; “Altro” sono fondo sanitario, iscrizioni e arrotondamenti. L\'ultima colonna è il giorno in cui lo stesso importo è arrivato sul conto.', 'Come si legge'),
+    h('div', { class: 'tiles' },
+      statTile('Lordo', euro(gross), `${rows.length} ${rows.length === 1 ? 'busta paga' : 'buste paga'}`),
+      statTile('Netto', euro(tot('net')), `${share(tot('net'))} del lordo`),
+      statTile('Tasse', euro(tot('tax')), `${share(tot('tax'))} del lordo`),
+      statTile('Contributi INPS', euro(tot('inps')), `${share(tot('inps'))} del lordo`)),
+    h('div', { class: 'table-wrap' }, h('table', { class: 'table sticky-col' },
+      h('thead', {}, h('tr', {}, h('th', {}, 'Mese'), ...cols.map(([, l]) => h('th', { class: 'num' }, l)), h('th', { class: 'num' }, 'Sul conto'))),
+      h('tbody', {}, ...rows.slice().reverse().map((p) => h('tr', {}, h('td', {}, slipLabel(p)),
+        ...cols.map(([k]) => h('td', { class: 'num' }, euro(p[k], 2))), h('td', { class: `num ${p.status === 'manca' ? 'warn' : ''}` }, status(p))))),
+      h('tfoot', {}, h('tr', {}, h('td', {}, 'Totale'), ...cols.map(([k]) => h('td', { class: 'num' }, euro(tot(k), 2))), h('td', {}))))));
+}
+
+// Fondo pensione: quello che entra ogni mese dalla busta paga. Dal conto non si vede.
+function pensionCard(from, to) {
+  const all = payslipsIn(from, to);
+  const rows = all.filter((p) => p.tfrFund || p.pension || p.pensionEmployer);
+  if (!rows.length) return null;
+  const tot = (k) => rows.reduce((a, p) => a + p[k], 0);
+  const sum = (p) => p.tfrFund + p.pensionEmployer + p.pension;
+  const left = all.reduce((a, p) => a + p.tfrCompany, 0);
+  const cols = [['tfrFund', 'TFR'], ['pensionEmployer', 'Azienda'], ['pension', 'Tu']];
+  return h('section', { class: 'card', id: 'pension' }, h('h2', {}, 'Fondo pensione Fon.Te.'),
+    note('Versamenti indicati nelle buste paga, non il valore della posizione: quello è nell\'area riservata del fondo. Non passano dal conto, quindi non sono nel versato netto né nel tasso di risparmio.', 'Come si legge'),
+    h('div', { class: 'tiles' },
+      statTile('Versato al fondo', euro(rows.reduce((a, p) => a + sum(p), 0)), `da ${rows.length} buste paga`),
+      statTile('Di cui dall\'azienda', euro(tot('pensionEmployer')), 'contributo in più, oltre al TFR'),
+      statTile('Di cui TFR', euro(tot('tfrFund')), left ? `altri ${euro(left)} sono rimasti in azienda` : null),
+      statTile('Di cui tuoi', euro(tot('pension')), 'trattenuti dal netto')),
+    h('div', { class: 'table-wrap' }, h('table', { class: 'table' },
+      h('thead', {}, h('tr', {}, h('th', {}, 'Mese'), ...cols.map(([, l]) => h('th', { class: 'num' }, l)), h('th', { class: 'num' }, 'Totale'))),
+      h('tbody', {}, ...rows.slice().reverse().map((p) => h('tr', {}, h('td', {}, slipLabel(p)),
+        ...cols.map(([k]) => h('td', { class: 'num' }, euro(p[k], 2))), h('td', { class: 'num' }, euro(sum(p), 2))))))));
+}
+
+// Salva una busta paga letta; se il mese è stato corretto toglie la versione con il mese sbagliato.
+function storePayslip(p) {
+  if (!validMonth(p.month)) return;
+  const key = payslipKey(p);
+  if (p.key && p.key !== key) delete state.meta.payslips[p.key];
+  p.key = key;
+  const { sure, key: _k, ...data } = p;
+  state.meta.payslips[key] = data;
 }
 
 function renderPhases(main) {
@@ -368,6 +427,7 @@ function renderInvest(main) {
   main.append(h('div', { class: 'filters' }, periodSelect()));
   const pf = portfolioStats(state.meta.portfolio, state.txs);
   if (pf) main.append(portfolioCard(pf));
+  main.append(pensionCard(from, to) || '');
   main.append(h('p', { class: 'muted small' }, pf
     ? 'Da qui in giù tutto è ricavato dai movimenti del conto, nel periodo scelto: quanto hai versato e ritirato, compresi gli investimenti fuori dal dossier Intesa.'
     : 'Tutto è ricavato dai movimenti del conto: vedi quanto hai versato e ritirato, non quanto valgono oggi gli investimenti. Importa i rendiconti titoli (scheda Dati) per vedere anche il valore.'));
@@ -650,7 +710,7 @@ function renderImport(main) {
   main.append(
     h('section', { class: 'card' },
       h('h2', {}, 'Documenti PDF'),
-      note('Scegli uno o più estratti conto e rendiconti titoli, anche tutti insieme: la PWA riconosce il tipo di documento e salta quelli già importati. Ogni estratto viene controllato con il saldo iniziale e finale, ogni rendiconto con il suo controvalore totale. Le conferme dei PAC e gli altri documenti degli investimenti vengono riconosciuti e saltati: i loro dati sono già nei rendiconti. Le buste paga vengono riconosciute e archiviate su Drive per mese, senza cambiare i numeri delle altre schede.'),
+      note('Scegli uno o più estratti conto e rendiconti titoli, anche tutti insieme: la PWA riconosce il tipo di documento e salta quelli già importati. Ogni estratto viene controllato con il saldo iniziale e finale, ogni rendiconto con il suo controvalore totale. Le conferme dei PAC e gli altri documenti degli investimenti vengono riconosciuti e saltati: i loro dati sono già nei rendiconti. Le buste paga vengono riconosciute e archiviate su Drive per mese: il lordo e le trattenute sono in Panoramica, il fondo pensione in Investimenti.'),
       h('button', { class: 'btn primary', onclick: () => filePdf.click() }, 'Importa PDF'), filePdf,
       h('div', { id: 'import-report' })),
     expectedCard() || '', // append(null) scriverebbe "null" nella pagina
@@ -673,6 +733,9 @@ function renderImport(main) {
       st.list.length ? h('p', {}, `${st.list.length} estratti conto, dal ${fmtDate(st.list[0].startDate)} al ${fmtDate(st.list.at(-1).endDate)}.`) : null,
       (() => { const pl = Object.values(state.meta.portfolio || {}).sort((a, b) => (a.periodEnd < b.periodEnd ? -1 : 1));
         return pl.length ? h('p', {}, `${pl.length} rendiconti titoli, dal ${fmtDate(pl[0].periodStart)} al ${fmtDate(pl.at(-1).periodEnd)}.`) : null; })(),
+      (() => { const ps = Object.values(state.meta.payslips || {}).sort((a, b) => (a.month < b.month ? -1 : 1));
+        const unread = ps.filter((p) => p.gross == null).length;
+        return ps.length ? h('p', {}, `${ps.length} buste paga, da ${monthName(ps[0].month)} a ${monthName(ps.at(-1).month)}${unread ? ` (${unread} senza importi: formato non ancora letto)` : ''}.`) : null; })(),
       ...st.gaps.map((g) => h('p', { class: 'warn small' }, `Manca l'estratto conto tra il ${fmtDate(g.from)} e il ${fmtDate(g.to)}: il saldo passa da ${euro(g.fromBalance, 2)} a ${euro(g.toBalance, 2)}. Scaricalo dall'Archivio e importalo.`)),
       state.meta.imports.length ? h('table', { class: 'table compact' },
         h('thead', {}, h('tr', {}, h('th', {}, 'Import'), h('th', {}, 'File'), h('th', { class: 'num' }, 'Nuovi'), h('th', { class: 'num' }, 'Doppioni'))),
@@ -756,7 +819,10 @@ async function syncDrive() {
     // Se la cartella indicata è già una di quelle per tipo (es. "estratti conto"), non si creano sottocartelle lì dentro.
     if (sorting && MANAGED.includes(await drive.folderName(fid, tokenValue))) sorting = false;
     cfg.files = cfg.files || {}; cfg.sorted = cfg.sorted || {};
-    const todo = files.filter((f) => cfg.files[f.id] !== (f.md5Checksum || f.modifiedTime)
+    // Buste paga archiviate con una versione che non leggeva ancora gli importi: si rileggono una volta.
+    cfg.slips = cfg.slips || {};
+    const slipMark = (f) => `${f.md5Checksum || f.modifiedTime}|${READER}`;
+    const todo = files.filter((f) => (isArchivedPayslip(f.name) && cfg.slips[f.id] !== slipMark(f)) || cfg.files[f.id] !== (f.md5Checksum || f.modifiedTime)
       || (sorting && maybeMisplaced(f) && cfg.sorted[f.id] !== stamp(f)));
     if (!todo.length) {
       cfg.lastSync = new Date().toISOString(); await db.setMeta('drive', cfg);
@@ -766,7 +832,7 @@ async function syncDrive() {
     const items = [];
     for (const f of todo) items.push({ name: f.name, data: await drive.downloadFile(f.id, tokenValue), _id: f.id, _v: f.md5Checksum || f.modifiedTime, _file: f });
     const auto = await importPdfs(items, { fromDrive: true, sorting });
-    for (const it of items) cfg.files[it._id] = it._v;
+    for (const it of items) { cfg.files[it._id] = it._v; if (it._slip) cfg.slips[it._id] = slipMark(it._file); }
     cfg.lastSync = new Date().toISOString();
     await db.setMeta('drive', cfg);
     if (auto.length) {
@@ -839,11 +905,17 @@ async function archiveItems(list, tokenValue, onProgress = () => {}) {
   cfg.files = cfg.files || {}; cfg.sorted = cfg.sorted || {};
   const cache = new Map(), filesIn = new Map();
   const out = { done: 0, same: 0, failed: 0, lines: [] };
-  let i = 0;
+  let i = 0, subs = null;
   for (const u of list) {
     onProgress(++i, list.length);
     const f = u.file;
     try {
+      // Se per quel datore c'è già una cartella fatta a mano (anche abbreviata) si usa quella.
+      if (u.payslip?.employer && u.folder.length === 2 && !(f && !u.plan.move)) {
+        subs = subs || (await drive.listFolders(await drive.ensureFolder(rootId, [u.folder[0]], tokenValue, cache), tokenValue)).map((x) => x.name);
+        const own = subs.find((s) => s.toLowerCase() === u.folder[1]) || subs.find((s) => !s.startsWith('_') && matchesEmployer(s, u.payslip.employer));
+        if (own) u.folder = [u.folder[0], own];
+      }
       const folderId = f && !u.plan.move ? f.parentId : await drive.ensureFolder(rootId, u.folder, tokenValue, cache);
       if (!filesIn.has(folderId)) filesIn.set(folderId, await drive.listFolderFiles(folderId, tokenValue));
       const present = filesIn.get(folderId).filter((x) => x.id !== f?.id);
@@ -862,6 +934,7 @@ async function archiveItems(list, tokenValue, onProgress = () => {}) {
       cfg.files[res.id] = res.md5Checksum || res.modifiedTime; // la prossima sincronizzazione non lo reimporta
       const dest = f && !u.plan.move ? f.path : u.folder;
       out.lines.push(f ? `${where(f)} → ${[...dest, name].join(' / ')}` : [...dest, name].join(' / '));
+      if (u.payslip) { storePayslip(u.payslip); await db.setMeta('payslips', state.meta.payslips); cfg.slips = { ...cfg.slips, [res.id]: `${res.md5Checksum || res.modifiedTime}|${READER}` }; }
       out.done++;
     } catch (err) {
       if (!f || !drive.hasValidToken()) throw err;
@@ -994,11 +1067,11 @@ async function importPdfs(files, { fromDrive = false, sorting = false } = {}) {
   for (const f of files.sort((a, b) => a.name.localeCompare(b.name))) {
     let bytes = null;
     try {
-      if (fromDrive && isArchivedPayslip(f.name)) { payslips++; await queue(f, null, null, 'busta-paga', periodFromName(f.name)); continue; }
       const raw = f.data || new Uint8Array(await f.arrayBuffer());
       bytes = fromDrive ? null : raw.slice(); // pdf.js si prende il buffer: ne teniamo una copia per Drive
       const doc = await openPdf(raw, lib);
-      const type = await detectPdfType(doc);
+      // Una busta paga già archiviata si riconosce dal nome, che può contenere un mese corretto a mano.
+      const type = fromDrive && isArchivedPayslip(f.name) ? 'busta-paga' : await detectPdfType(doc);
       if (type === 'rendiconto-titoli') {
         const p = await parseRendicontoTitoli(doc);
         const label = `Rendiconto titoli ${p.number || ''} al ${fmtDate(p.periodEnd)}`;
@@ -1012,12 +1085,20 @@ async function importPdfs(files, { fromDrive = false, sorting = false } = {}) {
       }
       if (INVEST_DOC_LABELS[type]) { skipped[INVEST_DOC_LABELS[type]] = (skipped[INVEST_DOC_LABELS[type]] || 0) + 1; await queue(f, bytes, doc, type, null); continue; }
       if (type === 'busta-paga') {
-        const p = payslipPeriod((await pdfLines(doc, 2)).map((l) => l.text));
+        const lines = await pdfLines(doc, 3);
+        const p = fromDrive && isArchivedPayslip(f.name) ? periodFromName(f.name) : payslipPeriod(lines.map((l) => l.text));
+        const amounts = payslipAmounts(lines);
+        p.employer = payslipEmployer(lines); p.file = f.name;
+        if (amounts?.balanced) { const { balanced, ...a } = amounts; Object.assign(p, a); }
+        if (p.sure) storePayslip(p);
+        f._slip = true;
         payslips++;
         await queue(f, bytes, doc, type, p);
-        if (!fromDrive) rows.push({ file: f.name, label: '', key: p.month || '9997', text: p.month ? `busta paga di ${monthName(p.month)}${p.kind !== 'mensile' ? ` (${p.kind})` : ''}${p.sure ? '' : ', mese da confermare'}` : 'busta paga, mese da indicare' });
+        if (!fromDrive) rows.push({ file: f.name, label: '', key: p.month || '9997', text: p.month ? `busta paga di ${monthName(p.month)}${p.kind !== 'mensile' ? ` (${p.kind})` : ''}${p.sure ? '' : ', mese da confermare'}${p.gross != null ? `: lordo ${euro(p.gross, 2)}, netto ${euro(p.net, 2)}` : ''}` : 'busta paga, mese da indicare' });
+        if (amounts && !amounts.balanced) rows.push({ file: f.name, label: '', key: p.month || '9997', text: 'i totali della busta paga non tornano: importi non salvati. Mandala a Claude per controllare il formato.', bad: true });
         continue;
       }
+      if (type === 'adesione-fondo-pensione') { rows.push({ file: f.name, label: '', key: '9996', text: 'adesione al fondo pensione, solo da archiviare' }); await queue(f, bytes, doc, type, null); continue; }
       if (type !== 'estratto-conto') {
         // Una scansione messa a mano in "buste paga" è una busta paga: manca solo il mese.
         if (inPayslips(f)) { payslips++; await queue(f, null, doc, 'busta-paga', { ...byHand }); continue; }
@@ -1040,6 +1121,7 @@ async function importPdfs(files, { fromDrive = false, sorting = false } = {}) {
       state.meta.imports.push({ at: new Date().toISOString(), file: f.name, added: fresh.length, duplicates: dup + crossDup });
     } catch (err) {
       const locked = err?.name === 'PasswordException';
+      if (fromDrive && isArchivedPayslip(f.name)) { const p = periodFromName(f.name); p.file = f.name; storePayslip(p); f._slip = true; payslips++; await queue(f, null, null, 'busta-paga', p); continue; }
       if (locked && inPayslips(f)) { payslips++; await queue(f, null, null, 'busta-paga', { ...byHand }); continue; }
       if (locked && bytes) unknown.push({ name: f.name, bytes });
       rows.push({ file: f.name, label: '', key: '9999', text: locked ? 'protetto da password, non posso leggerlo' : `non letto: ${err.message || err}`, bad: true });
@@ -1071,6 +1153,7 @@ async function importPdfs(files, { fromDrive = false, sorting = false } = {}) {
   await db.setMeta('statements', state.meta.statements);
   await db.setMeta('imports', state.meta.imports);
   if (portfolioCount) await db.setMeta('portfolio', state.meta.portfolio);
+  if (payslips) await db.setMeta('payslips', state.meta.payslips);
   render();
   const gaps = statementsSummary().gaps;
   if (!$('#import-report')) { toast(`${added} movimenti nuovi da ${files.length} PDF${portfolioCount ? `, ${portfolioCount} rendiconti titoli` : ''}${payslips ? `, ${payslips} ${payslips === 1 ? 'busta paga' : 'buste paga'}` : ''}.`); return auto; }
@@ -1146,6 +1229,7 @@ async function importJson(file) {
     if (data.meta?.customCategories) { addCustomCategories(data.meta.customCategories); await db.setMeta('customCategories', customCategories()); }
     if (data.meta?.historyCutoff) { state.meta.historyCutoff = data.meta.historyCutoff; await db.setMeta('historyCutoff', data.meta.historyCutoff); }
     if (data.meta?.portfolio) { state.meta.portfolio = { ...data.meta.portfolio, ...state.meta.portfolio }; await db.setMeta('portfolio', state.meta.portfolio); }
+    if (data.meta?.payslips) { state.meta.payslips = { ...data.meta.payslips, ...state.meta.payslips }; await db.setMeta('payslips', state.meta.payslips); }
     if (data.meta?.statements) { state.meta.statements = { ...data.meta.statements, ...state.meta.statements }; await db.setMeta('statements', state.meta.statements); }
     await recategorizeAll();
     state.meta.imports.push({ at: new Date().toISOString(), file: file.name, added: fresh.length, duplicates: data.transactions.length - fresh.length });
@@ -1162,7 +1246,7 @@ async function exportBackup() {
   const data = {
     app: APP_ID, version: 1, exportedAt: new Date().toISOString(),
     transactions: state.txs, rules: state.rules, phases: state.phases,
-    meta: { historyCutoff: state.meta.historyCutoff, customCategories: customCategories(), portfolio: state.meta.portfolio, statements: state.meta.statements },
+    meta: { historyCutoff: state.meta.historyCutoff, customCategories: customCategories(), portfolio: state.meta.portfolio, payslips: state.meta.payslips, statements: state.meta.statements },
   };
   const name = `finanze-backup-${new Date().toISOString().slice(0, 10)}.json`;
   const file = new File([JSON.stringify(data)], name, { type: 'application/json' });
