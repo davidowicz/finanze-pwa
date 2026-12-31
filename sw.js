@@ -1,6 +1,6 @@
 // Service worker: tiene in cache i file dell'app così funziona anche offline.
 // I dati non passano di qui: stanno in IndexedDB.
-const VERSION = 'finanze-v14';
+const VERSION = 'finanze-v15';
 importScripts('./js/expected.js'); // globalThis.FinanzeExpected
 const FILES = [
   './', './index.html', './manifest.webmanifest', './css/app.css',
@@ -9,7 +9,7 @@ const FILES = [
 ];
 
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(VERSION).then((c) => c.addAll(FILES)).then(() => self.skipWaiting()));
+  e.waitUntil(caches.open(VERSION).then((c) => c.addAll(FILES.map((f) => new Request(f, { cache: 'reload' })))).then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', (e) => {
@@ -18,15 +18,19 @@ self.addEventListener('activate', (e) => {
     .then(() => self.clients.claim()));
 });
 
-// Rete prima, cache come ripiego: un aggiornamento pubblicato arriva subito quando sei online.
+// Rete prima, cache come ripiego: un aggiornamento pubblicato arriva subito quando sei online. "no-cache" chiede
+// conferma al server: altrimenti il browser riusa per 10 minuti i file già scaricati da GitHub Pages.
 self.addEventListener('fetch', (e) => {
   if (e.request.method !== 'GET' || new URL(e.request.url).origin !== location.origin) return;
   e.respondWith(
-    fetch(e.request)
+    fetch(e.request, { cache: 'no-cache' })
       .then((res) => {
         const copy = res.clone();
         caches.open(VERSION).then((c) => c.put(e.request, copy));
-        return res;
+        // Anche la pagina deve richiederli ogni volta, senza la sua cache in memoria.
+        const headers = new Headers(res.headers);
+        headers.set('Cache-Control', 'no-cache');
+        return new Response(res.body, { status: res.status, statusText: res.statusText, headers });
       })
       .catch(() => caches.match(e.request, { ignoreSearch: true }).then((r) => r || caches.match('./index.html'))),
   );

@@ -871,6 +871,9 @@ function driveCard() {
   const clientId = h('input', { class: 'input', value: cfg.clientId, placeholder: 'ID client OAuth, …apps.googleusercontent.com' });
   const folder = h('input', { class: 'input', value: cfg.folder, placeholder: 'Link della cartella Drive (con estratti conto e investimenti, anche in sottocartelle)' });
   const status = h('p', { class: 'muted small' }, cfg.lastSync ? `Ultima sincronizzazione: ${fmtDate(cfg.lastSync.slice(0, 10))}, ${Object.keys(cfg.files || {}).length} file letti.` : 'Mai sincronizzato.');
+  // La cache del service worker porta il nome della versione in uso.
+  const version = h('p', { class: 'muted small', id: 'app-version' });
+  globalThis.caches?.keys().then((k) => { const v = k.filter((x) => /^finanze-v\d+$/.test(x)).sort((a, b) => a.slice(9) - b.slice(9)).at(-1); if (v) version.textContent = `Versione dell'app: ${v.slice(9)}`; }).catch(() => {});
   const sort = h('input', { type: 'checkbox', checked: cfg.sort !== false });
   const save = async () => {
     cfg.sort = sort.checked;
@@ -885,7 +888,7 @@ function driveCard() {
     h('div', { class: 'btn-row' },
       h('button', { class: 'btn primary', onclick: async () => { await save(); await syncDrive(); } }, 'Sincronizza'),
       h('button', { class: 'btn', onclick: async () => { await save(); toast('Impostazioni salvate.'); } }, 'Salva')),
-    status);
+    status, version);
 }
 
 async function syncDrive() {
