@@ -20,6 +20,7 @@ I movimenti restano nel dispositivo (IndexedDB); il repository contiene solo il 
 | `js/payslip.js` | Buste paga: riconoscimento, mese e nome del file, importi (cedolini Zucchetti, Cineca e a caselle), certificazioni uniche, confronto con il conto |
 | `js/sorting.js` | Decide quali PDF su Drive spostare o rinominare quando sincronizzi |
 | `js/compare.js`, `js/tax.js` | Confronto annuo tra lavori; IRPEF e detrazioni per anno |
+| `js/splitwise.js` | Export CSV dei gruppi Splitwise: lettura, abbinamento ai movimenti del conto, quota tua per casa e viaggi |
 | `js/drive.js` | Lettura e riordino della cartella Google Drive (facoltativa) |
 | `sw.js`, `manifest.webmanifest`, `icons/` | Installazione come app e funzionamento offline |
 | `vendor/xlsx.full.min.js` | SheetJS 0.18.5 per leggere i file Excel |
@@ -78,6 +79,10 @@ Queste regole sono in fondo a `css/app.css` (blocco "Telefono").
 - **Fasi:** inserisci nome, inizio e fine di ogni fase nella scheda Fasi; la fase in corso può restare senza fine. Le medie dividono per i mesi che hanno movimenti, quindi un estratto mancante non le abbassa.
 - **Più dispositivi:** ogni dispositivo (e ogni indirizzo: `localhost` e GitHub Pages sono separati) ha i suoi dati. Per allinearli esporta un backup da uno e importalo nell'altro: per ogni regola, fase e categoria scelta a mano vince la modifica più recente, quindi importare un backup vecchio non annulla le correzioni fatte dopo.
 - **Prossimi documenti:** in Dati la PWA mostra quale estratto conto e quale rendiconto titoli aspettarsi dopo l'ultimo importato (escono di solito entro 10 giorni dalla fine del trimestre) e, quando dovrebbero essere usciti, li segnala anche nella Panoramica. Con "Avvisami con una notifica" e l'app installata sulla schermata Home, Chrome su Android controlla circa una volta al giorno anche ad app chiusa e manda una notifica per ogni documento (controllo in background: dipende da Chrome, non è garantito al minuto).
+- **Casa e viaggi, spese divise (Splitwise):** su Splitwise apri un gruppo, ingranaggio, "Export as spreadsheet". Il CSV si importa da Dati → "Spese divise (Splitwise)" oppure si mette su Drive nella sottocartella `splitwise`, che Sincronizza legge da sola. Le API di Splitwise non si possono chiamare dal browser (niente CORS). Il file non contiene il nome del gruppo: si usa quello del file se non è un generico `export (3).csv`, altrimenti lo proponiamo noi e si corregge con "Modifica", come il tipo (casa, viaggio, non contare). Un gruppo esportato di nuovo si aggiorna, non raddoppia.
+  - In Panoramica "Casa e viaggi" segue il periodo scelto: la tua quota delle spese divise, chiunque le abbia pagate, più quello che hai pagato solo tu dal conto. I pagamenti fatti nei giorni di un viaggio e categorizzati "Viaggi" finiscono in quel viaggio.
+  - Nei totali ogni spesa divisa conta per la tua quota: al movimento del conto si aggiunge una rettifica pari al tuo saldo in quella spesa (pagato meno quota), e i pareggi trovati sul conto non contano. Le rettifiche valgono solo nei mesi con movimenti e si vedono in Movimenti filtrando per categoria. La spunta "Nei totali conta la mia quota" le spegne.
+  - Una caparra persa e divisa rettifica il mese in cui il deposito è uscito dal conto. Il file riporta solo i saldi: se una spesa l'hanno pagata in più persone, tu compreso, la tua quota è stimata da quella degli altri (i totali restano esatti). Le spese in valuta diversa dall'euro non sono contate.
 - **Backup:** Importa → "Esporta backup", poi salva il file su Drive. I dati vivono solo nel browser che li ha importati: senza backup, cancellare i dati di Chrome li cancella. Per vedere gli stessi dati sul PC, importa lì lo stesso backup.
 
 ## Google Drive (facoltativo)

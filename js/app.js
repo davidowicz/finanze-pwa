@@ -6,6 +6,7 @@ import { driveTarget, finalName } from './docnames.js';
 import { payslipPeriod, payslipTarget, isArchivedPayslip, periodFromName, payslipAmounts, payslipEmployer, employerFolder, matchesEmployer, payslipKey, payslipRows, sameSlipEmployer, certificateYear, READER, monthName, validMonth, PAYSLIP_KINDS } from './payslip.js';
 import { MANAGED, stamp, maybeMisplaced, sortPlan } from './sorting.js';
 import { compareJobs, REGIMES, LOCAL_TAX } from './compare.js';
+import { isSplitwiseCsv, parseSplitwise, addGroup, mergeGroups, guessMe, reconcile, houseAndTrips, tripDates, span } from './splitwise.js';
 import { md5 } from './md5.js';
 import './expected.js'; // definisce globalThis.FinanzeExpected (condiviso col service worker)
 const expectedDocs = () => globalThis.FinanzeExpected.expectedDocs(state.meta);
@@ -67,6 +68,7 @@ async function load() {
     payslips: await db.getMeta('payslips', {}),
     contracts: await db.getMeta('contracts', {}),
     notify: await db.getMeta('notify', {}),
+    splitwise: await db.getMeta('splitwise', { me: '', count: true, groups: [] }),
   };
 }
 
@@ -102,8 +104,18 @@ function phaseBands() {
   return state.phases.slice().sort((a, b) => (a.start < b.start ? -1 : 1)).map((p) => ({ start: p.start, end: p.end || '9999-12-31', label: p.name }));
 }
 
+// ---------- Spese divise (Splitwise) ----------
+// Riconciliazione con i movimenti del conto. state.stat sono i movimenti usati nei totali: con la tua quota
+// delle spese divise e senza i pareggi. I movimenti salvati non cambiano.
+function refreshSplit() {
+  const sw = state.meta.splitwise;
+  state.split = sw.me && sw.groups.length ? reconcile(state.txs, sw.groups, sw.me) : null;
+  state.stat = state.split && sw.count !== false ? state.split.txs : state.txs;
+}
+
 // ---------- Viste ----------
 function render() {
+  refreshSplit();
   document.querySelectorAll('.tab').forEach((b) => b.classList.toggle('active', b.dataset.view === state.view));
   const main = $('#main');
   main.replaceChildren();
@@ -159,8 +171,8 @@ function chartCard(title, subtitle, legendItems, drawFn) {
 function renderOverview(main) {
   if (!state.txs.length) return emptyState(main);
   const { from, to } = periodRange();
-  const s = summarize(state.txs, from, to);
-  const series = monthlySeries(state.txs, from, to);
+  const s = summarize(state.stat, from, to);
+  const series = monthlySeries(state.stat, from, to);
   main.append(h('div', { class: 'filters' }, periodSelect()));
   const dcfg = state.meta.drive;
   if (dcfg.clientId && dcfg.folder && (!dcfg.lastSync || Date.now() - Date.parse(dcfg.lastSync) > 7 * 86400000)) {
@@ -175,7 +187,7 @@ function renderOverview(main) {
   }
   const months = s.months || 1;
   const pac = activePlans();
-  const inc = completeUntil(state.txs);
+  const inc = completeUntil(state.stat);
   main.append(h('section', { class: 'tiles' },
     statTile('Retribuzione netta al mese', euro(s.retributionPerMonth), s.salaryMonths ? `stipendi con 13ª e 14ª, compensi e 730, sui ${s.salaryMonths} mesi con stipendio` : 'nessuno stipendio nel periodo'),
     statTile('Spese al mese', euro(s.spending / months), 'investimenti esclusi'),
@@ -186,6 +198,8 @@ function renderOverview(main) {
   if (inc.excluded.length) {
     main.append(h('p', { class: 'muted small' }, `${inc.excluded.map(monthLabel).join(', ')} non ${inc.excluded.length === 1 ? 'è' : 'sono'} nelle medie e nei grafici: lo stipendio di quel mese non è ancora arrivato.`));
   }
+
+  main.append(houseTripsCard(from, to));
 
   const css = getComputedStyle(document.documentElement);
   const c1 = css.getPropertyValue('--series-1').trim();
@@ -217,6 +231,35 @@ function renderOverview(main) {
       items: cats.map((c) => ({ label: c.name, value: c.perMonth, detail: `al mese · ${euro(c.total)} in totale`, color: c.name === UNCATEGORIZED ? 'var(--axis)' : undefined })),
       onClick: (it) => { state.filter = { q: '', category: it.label === UNCATEGORIZED ? '' : it.label, only: it.label === UNCATEGORIZED ? 'uncat' : '' }; go('list'); },
     })));
+}
+
+// Quanto costano casa e viaggi nel periodo scelto: la tua quota delle spese divise più quello che hai pagato solo tu.
+function houseTripsCard(from, to) {
+  const rec = state.split || { txs: state.txs, items: [], links: new Map() };
+  const x = houseAndTrips(rec, from, to);
+  const line = (label, value, sub) => h('div', { class: 'cmp-line' }, h('span', {}, label, sub ? h('span', { class: 'muted small' }, ` · ${sub}`) : null), h('strong', {}, euro(value)));
+  const dates = (t) => (t.from === t.to ? fmtDate(t.from) : `${fmtDate(t.from).slice(0, 5)} – ${fmtDate(t.to)}`);
+  const toList = (category) => () => { state.filter = { q: '', category, only: '' }; go('list'); };
+  const { house, trips } = x;
+  const block = (title, total, sub, ...rest) => h('div', { class: 'job' }, h('div', { class: 'cmp-head' }, h('span', { class: 'job-name' }, title)),
+    h('div', { class: 'cmp-big' }, euro(total), sub ? h('span', { class: 'muted small' }, ` ${sub}`) : null), ...rest);
+  return h('section', { class: 'card', id: 'house-trips' },
+    h('h2', {}, 'Casa e viaggi'),
+    note(state.split
+      ? 'Nel periodo scelto: la tua quota delle spese divise su Splitwise, chiunque le abbia pagate, più quello che hai pagato solo tu dal conto. I pareggi non contano. Comprende anche i gruppi di mesi senza estratto conto.'
+      : 'Per ora solo quello che è uscito dal conto. Importa i gruppi di Splitwise nella scheda Dati per vedere la tua quota.'),
+    h('div', { class: 'job-list' },
+      block('Casa', house.total, house.months > 1 ? `circa ${euro(house.total / house.months)} al mese, nei ${house.months} mesi con spese di casa` : house.total ? '' : 'nessuna spesa nel periodo',
+        ...house.lines.filter((l) => Math.abs(l.total) > 0.5).map((l) => line(l.name, l.total)),
+        Math.abs(house.food) > 0.5 ? line('Spesa alimentare', house.food, 'a parte, non è nel totale') : null),
+      block('Viaggi', trips.total, trips.list.length || trips.other ? '' : 'nessun viaggio nel periodo',
+        ...trips.list.map((t) => h('div', { class: 'cmp-line' },
+          h('span', {}, t.group.name, h('span', { class: 'muted small' }, ` · ${dates(t)}`),
+            h('div', { class: 'muted small' }, `la tua quota ${euro(t.split)} su ${euro(t.cost)} di spese del gruppo${Math.abs(t.own) > 0.5 ? `, più ${euro(t.own)} pagati solo da te` : ''}`)),
+          h('strong', {}, euro(t.total)))),
+        Math.abs(trips.other) > 0.5 ? h('details', {}, h('summary', {}, `Altri viaggi, dal conto: ${euro(trips.other)}`),
+          ...trips.otherMonths.map(([m, v]) => line(monthLabel(m), v)),
+          h('button', { class: 'btn small', onclick: toList('Viaggi') }, 'Vedi i movimenti')) : null)));
 }
 
 // Piani di accumulo ancora attivi: ultima rata entro 45 giorni dall'ultimo movimento.
@@ -400,7 +443,7 @@ function storePayslip(p) {
 }
 
 function renderPhases(main) {
-  const stats = phaseStats(state.txs, state.phases);
+  const stats = phaseStats(state.stat, state.phases);
   if (state.phases.length && state.txs.length) {
     const best = stats.reduce((a, b) => (b.rate != null && (a == null || b.rate > a.rate) ? b : a), null);
     main.append(h('section', { class: 'card' },
@@ -490,7 +533,9 @@ function phaseDialog(p) {
 function filteredTxs() {
   const { q, category, only } = state.filter;
   const needle = q.trim() ? normText(q).trim() : '';
-  return state.txs.filter((t) => {
+  // Le rettifiche di Splitwise si vedono solo filtrando per categoria, così il saldo torna con la Panoramica.
+  return state.stat.filter((t) => {
+    if (t.virtual && !category) return false;
     if (only === 'uncat' && t.category) return false;
     if (category && t.category !== category) return false;
     if (needle && !normText(`${t.op} ${t.details} ${t.category || ''} ${t.note || ''}`).includes(needle)) return false;
@@ -646,16 +691,20 @@ function portfolioCard(pf) {
 
 function txButton(t) {
   const kind = categoryKind(t.category, t.amount);
-  return h('button', { class: 'tx', onclick: () => txDialog(t) },
+  const link = state.split?.links.get(t.id);
+  // La versione nei totali può avere un'altra categoria: la scheda lavora sempre sul movimento salvato.
+  const open = () => (t.virtual ? toast('Rettifica calcolata da Splitwise: porta la spesa alla tua quota.') : txDialog(state.txs.find((x) => x.id === t.id) || t));
+  return h('button', { class: 'tx', onclick: open },
     h('div', { class: 'tx-main' },
       h('div', { class: 'tx-title' }, t.op || t.details || '(senza descrizione)'),
-      h('div', { class: 'tx-sub' }, `${fmtDate(t.date)} · `, h('span', { class: `cat ${t.category ? '' : 'cat-none'} ${kind === 'escluso' ? 'cat-excl' : ''}` }, t.category || UNCATEGORIZED))),
+      h('div', { class: 'tx-sub' }, `${fmtDate(t.date)} · `, h('span', { class: `cat ${t.category ? '' : 'cat-none'} ${kind === 'escluso' ? 'cat-excl' : ''}` }, t.category || UNCATEGORIZED),
+        t.virtual ? ` · quota Splitwise, ${t.details}` : link ? (link.role === 'pareggio' ? ' · pareggio Splitwise' : ' · divisa su Splitwise') : '')),
     h('div', { class: `tx-amount ${t.amount > 0 ? 'pos' : ''}` }, euro(t.amount, 2)));
 }
 
 function renderList(main) {
   if (!state.txs.length) return emptyState(main);
-  const uncat = state.txs.filter((t) => !t.category).length;
+  const uncat = state.stat.filter((t) => !t.category).length;
   const search = h('input', { class: 'input', type: 'search', placeholder: 'Cerca (esercente, causale, nota)', value: state.filter.q, 'aria-label': 'Cerca' });
   search.addEventListener('input', () => { state.filter.q = search.value; state.listLimit = 150; drawItems(); });
   const catSel = h('select', { class: 'select', 'aria-label': 'Categoria', onchange: (e) => { state.filter.category = e.target.value; state.listLimit = 150; drawItems(); } },
@@ -676,12 +725,7 @@ function renderList(main) {
     for (const t of items.slice(0, state.listLimit)) {
       const mk = monthKey(t.date);
       if (mk !== lastMonth) { box.append(h('div', { class: 'month-head' }, monthLabel(mk))); lastMonth = mk; }
-      const kind = categoryKind(t.category, t.amount);
-      box.append(h('button', { class: 'tx', onclick: () => txDialog(t) },
-        h('div', { class: 'tx-main' },
-          h('div', { class: 'tx-title' }, t.op || t.details || '(senza descrizione)'),
-          h('div', { class: 'tx-sub' }, `${fmtDate(t.date)} · `, h('span', { class: `cat ${t.category ? '' : 'cat-none'} ${kind === 'escluso' ? 'cat-excl' : ''}` }, t.category || UNCATEGORIZED))),
-        h('div', { class: `tx-amount ${t.amount > 0 ? 'pos' : ''}` }, euro(t.amount, 2))));
+      box.append(txButton(t));
     }
     if (items.length > state.listLimit) {
       box.append(h('button', { class: 'btn', onclick: () => { state.listLimit += 300; drawItems(); } }, `Mostra altri (${items.length - state.listLimit})`));
@@ -740,6 +784,7 @@ function txDialog(t, preset) {
   makeRule.addEventListener('change', updatePreview);
   updatePreview();
   const src = { manual: 'scelta manuale', rule: 'tua regola', default: 'regola predefinita', bank: 'categoria della banca', history: 'storico', refund: 'pagamento stornato', none: 'nessuna' }[t.categorySource] || '';
+  const swLink = state.stat !== state.txs ? state.split?.links.get(t.id) : null;
   openDialog('Movimento', h('div', { class: 'form' },
     h('div', { class: 'tx-detail' },
       h('div', { class: `tx-amount big ${t.amount > 0 ? 'pos' : ''}` }, euro(t.amount, 2)),
@@ -747,7 +792,8 @@ function txDialog(t, preset) {
       h('div', { class: 'tx-title' }, t.op),
       h('div', { class: 'muted small wrap' }, t.details),
       t.bankCategory ? h('div', { class: 'muted small' }, `Categoria Intesa: ${t.bankCategory}`) : null,
-      h('div', { class: 'muted small' }, `Assegnata da: ${src}`)),
+      h('div', { class: 'muted small' }, `Assegnata da: ${src}`),
+      swLink ? h('div', { class: 'muted small' }, `Splitwise, ${swLink.group.name}: “${swLink.row.desc}”, ${euro(swLink.row.cost, 2)}. ${swLink.role === 'pareggio' ? 'È un pareggio: non conta come spesa.' : `Conta solo la tua quota, in “${swLink.category}”.`}`) : null),
     h('label', {}, 'Categoria', cat),
     nc.box,
     h('label', { class: 'check' }, makeRule, 'Crea una regola per i movimenti simili'),
@@ -796,6 +842,7 @@ function renderImport(main) {
       h('div', { id: 'import-report' })),
     expectedCard() || '', // append(null) scriverebbe "null" nella pagina
     driveCard(),
+    splitwiseCard(),
     h('section', { class: 'card' },
       h('h2', {}, 'Excel della lista movimenti (facoltativo)'),
       note('Serve solo per vedere i mesi non ancora coperti da un estratto conto. Quando poi importi l\'estratto conto dello stesso periodo, i movimenti già arrivati dall\'Excel vengono riconosciuti e non raddoppiano.'),
@@ -891,14 +938,103 @@ function driveCard() {
     status, version);
 }
 
+// Gruppi Splitwise importati: nome e tipo si correggono qui.
+const GROUP_TYPES = { casa: 'Casa', viaggio: 'Viaggio', ignora: 'Non contare' };
+function splitwiseCard() {
+  const sw = state.meta.splitwise;
+  const file = h('input', { type: 'file', accept: '.csv,text/csv', multiple: true, hidden: true });
+  file.addEventListener('change', async () => {
+    const fs = [...file.files]; file.value = '';
+    if (fs.length) await importSplitwise(await Promise.all(fs.map(async (f) => ({ name: f.name, text: await f.text() }))));
+  });
+  const names = [...new Set(sw.groups.flatMap((g) => g.members))].sort((a, b) => a.localeCompare(b));
+  const me = h('select', { class: 'select', onchange: async () => { sw.me = me.value; await db.setMeta('splitwise', sw); render(); } },
+    h('option', { value: '' }, 'Scegli il tuo nome'), ...names.map((n) => h('option', { value: n }, n)));
+  me.value = sw.me || '';
+  const count = h('input', { type: 'checkbox', checked: sw.count !== false, onchange: async () => { sw.count = count.checked; await db.setMeta('splitwise', sw); render(); } });
+  const open = state.split?.open || [];
+  return h('section', { class: 'card', id: 'splitwise' },
+    h('h2', {}, 'Spese divise (Splitwise)'),
+    note('Su Splitwise apri un gruppo, ingranaggio, “Export as spreadsheet”, e importa qui il CSV oppure mettilo su Drive nella sottocartella “splitwise”: lo legge Sincronizza. Per aggiornare un gruppo basta esportarlo di nuovo. Il file non contiene il nome del gruppo: rinominalo prima di importarlo (es. “Vacanza al mare.csv”) o correggi il nome qui.'),
+    h('div', { class: 'btn-row' }, h('button', { class: 'btn', onclick: () => file.click() }, 'Importa CSV di Splitwise'), file),
+    sw.groups.length ? h('div', { class: 'form' }, h('label', {}, 'Su Splitwise sei', me),
+      h('label', { class: 'check' }, count, 'Nei totali conta la mia quota, non quanto ho anticipato')) : null,
+    sw.groups.length && !sw.me ? h('p', { class: 'warn small' }, 'Scegli il tuo nome per calcolare la tua quota.') : null,
+    ...sw.groups.slice().sort((a, b) => (span(a).from < span(b).from ? 1 : -1)).map((g) => {
+      const d = g.type === 'viaggio' ? tripDates(g) : span(g);
+      const other = g.currencies.filter((c) => c !== 'EUR');
+      return h('div', { class: 'phase-row' },
+        h('div', {}, h('strong', {}, g.name), h('div', { class: 'muted small' }, `${GROUP_TYPES[g.type]} · ${fmtDate(d.from)} – ${fmtDate(d.to)} · ${g.rows.filter((r) => !r.payment).length} spese`),
+          sw.me && !g.members.includes(sw.me) ? h('div', { class: 'warn small' }, 'In questo gruppo il tuo nome non c\'è: non viene contato.') : null,
+          other.length ? h('div', { class: 'warn small' }, `Le spese in ${other.join(', ')} non sono contate.`) : null),
+        h('button', { class: 'btn small', 'aria-label': `Modifica ${g.name}`, onclick: () => groupDialog(g) }, 'Modifica'));
+    }),
+    open.length ? h('details', {}, h('summary', {}, `Pareggi non trovati sul conto (${open.length})`),
+      h('p', { class: 'muted small' }, 'Pagati in contanti o con un importo diverso. Se riconosci il movimento, mettilo in “Trasferimenti interni” per non contarlo come spesa.'),
+      h('ul', { class: 'small' }, ...open.map((o) => h('li', {}, `${fmtDate(o.row.date)}, ${o.group.name}: ${o.row.desc}, ${euro(o.row.cost, 2)}`)))) : null);
+}
+
+function groupDialog(g) {
+  const sw = state.meta.splitwise;
+  const name = h('input', { class: 'input', value: g.name, required: true });
+  const type = h('select', { class: 'select' }, ...Object.entries(GROUP_TYPES).map(([k, l]) => h('option', { value: k }, l)));
+  type.value = g.type;
+  openDialog('Gruppo Splitwise', h('div', { class: 'form' }, h('label', {}, 'Nome', name), h('label', {}, 'Tipo', type)), async () => {
+    if (!name.value.trim()) { toast('Scrivi un nome.'); return false; }
+    Object.assign(g, { name: name.value.trim(), type: type.value, edited: true, updatedAt: new Date().toISOString() });
+    await db.setMeta('splitwise', sw); render();
+    return true;
+  }, async () => {
+    if (!confirm(`Togliere “${g.name}” dall'app? Splitwise e Drive non cambiano.`)) return false;
+    sw.groups = sw.groups.filter((x) => x !== g);
+    await db.setMeta('splitwise', sw); render();
+    return true;
+  });
+}
+
+// Restituisce i nomi dei file letti senza errori.
+async function importSplitwise(files) {
+  const sw = state.meta.splitwise;
+  const done = { nuovo: 0, aggiornato: 0, invariato: 0 }, errors = [], ok = [];
+  for (const f of files) {
+    try {
+      if (!isSplitwiseCsv(f.text)) throw new Error('non è un export di Splitwise');
+      done[addGroup(sw.groups, parseSplitwise(f.text), f.name, uid(), new Date().toISOString())]++;
+      ok.push(f.name);
+    } catch (err) { errors.push(`${f.name}: ${err.message || err}`); }
+  }
+  if (!sw.me) sw.me = guessMe(sw.groups) || '';
+  await db.setMeta('splitwise', sw);
+  render();
+  const parts = [done.nuovo && `${done.nuovo} nuovi`, done.aggiornato && `${done.aggiornato} aggiornati`, done.invariato && `${done.invariato} già presenti`].filter(Boolean);
+  const text = [parts.length ? `Gruppi Splitwise: ${parts.join(', ')}.` : '', ...errors].filter(Boolean).join(' ');
+  $('#splitwise')?.append(h('div', { class: `report ${errors.length ? 'error' : ''}` }, text));
+  toast(text);
+  return ok;
+}
+
+// CSV dei gruppi nella sottocartella "splitwise": solo quelli nuovi, cambiati o rinominati.
+async function syncSplitwise(cfg, fid, tokenValue) {
+  cfg.split = cfg.split || {};
+  const mark = (f) => `${f.md5Checksum || f.size}|${f.name}`;
+  const todo = (await drive.listSplitwise(fid, tokenValue)).filter((f) => cfg.split[f.id] !== mark(f));
+  if (!todo.length) return 0;
+  const files = [];
+  for (const f of todo) files.push({ name: f.name, text: new TextDecoder().decode(await drive.downloadFile(f.id, tokenValue)), f });
+  const ok = await importSplitwise(files);
+  for (const x of files) if (ok.includes(x.name)) cfg.split[x.f.id] = mark(x.f);
+  await db.setMeta('drive', cfg);
+  return todo.length;
+}
+
 async function syncDrive() {
   const cfg = state.meta.drive;
-  const report = $('#import-report');
   const fid = drive.folderIdFrom(cfg.folder);
   if (!cfg.clientId || !fid) { toast('Inserisci ID client e link della cartella.'); return; }
   try {
     let sorting = cfg.sort !== false;
     const tokenValue = await drive.authorize(cfg.clientId, { write: sorting });
+    const groups = await syncSplitwise(cfg, fid, tokenValue);
     const files = await drive.listPdfs(fid, tokenValue);
     // Se la cartella indicata è già una di quelle per tipo (es. "estratti conto"), non si creano sottocartelle lì dentro.
     if (sorting && MANAGED.includes(await drive.folderName(fid, tokenValue))) sorting = false;
@@ -910,9 +1046,10 @@ async function syncDrive() {
       || (sorting && maybeMisplaced(f) && cfg.sorted[f.id] !== stamp(f)));
     if (!todo.length) {
       cfg.lastSync = new Date().toISOString(); await db.setMeta('drive', cfg);
-      toast(`Drive: ${files.length} PDF nella cartella, niente di nuovo.`); render(); return;
+      if (!groups) toast(`Drive: ${files.length} PDF nella cartella, niente di nuovo.`);
+      render(); return;
     }
-    report?.replaceChildren(h('div', { class: 'report' }, `Scarico ${todo.length} PDF da Drive…`));
+    $('#import-report')?.replaceChildren(h('div', { class: 'report' }, `Scarico ${todo.length} PDF da Drive…`));
     const items = [];
     for (const f of todo) items.push({ name: f.name, data: await drive.downloadFile(f.id, tokenValue), _id: f.id, _v: f.md5Checksum || f.modifiedTime, _file: f });
     const auto = await importPdfs(items, { fromDrive: true, sorting });
@@ -1332,6 +1469,11 @@ async function importJson(file) {
       for (const [k, c] of Object.entries(data.meta.contracts)) if (!cur[k] || (c.updatedAt || '') >= (cur[k].updatedAt || '')) cur[k] = c;
       state.meta.contracts = cur; await db.setMeta('contracts', cur);
     }
+    if (data.meta?.splitwise) {
+      const inc = data.meta.splitwise, cur = state.meta.splitwise;
+      state.meta.splitwise = { ...cur, me: cur.me || inc.me || '', count: cur.groups.length ? cur.count : inc.count, groups: mergeGroups(cur.groups, inc.groups) };
+      await db.setMeta('splitwise', state.meta.splitwise);
+    }
     if (data.meta?.payslips) { state.meta.payslips = { ...data.meta.payslips, ...state.meta.payslips }; await db.setMeta('payslips', state.meta.payslips); }
     if (data.meta?.statements) { state.meta.statements = { ...data.meta.statements, ...state.meta.statements }; await db.setMeta('statements', state.meta.statements); }
     await recategorizeAll();
@@ -1349,7 +1491,7 @@ async function exportBackup() {
   const data = {
     app: APP_ID, version: 1, exportedAt: new Date().toISOString(),
     transactions: state.txs, rules: state.rules, phases: state.phases,
-    meta: { historyCutoff: state.meta.historyCutoff, customCategories: customCategories(), portfolio: state.meta.portfolio, payslips: state.meta.payslips, contracts: state.meta.contracts, statements: state.meta.statements },
+    meta: { historyCutoff: state.meta.historyCutoff, customCategories: customCategories(), portfolio: state.meta.portfolio, payslips: state.meta.payslips, contracts: state.meta.contracts, splitwise: state.meta.splitwise, statements: state.meta.statements },
   };
   const name = `finanze-backup-${new Date().toISOString().slice(0, 10)}.json`;
   const file = new File([JSON.stringify(data)], name, { type: 'application/json' });

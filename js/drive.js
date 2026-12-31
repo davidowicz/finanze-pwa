@@ -85,6 +85,12 @@ export async function listPdfs(folderId, accessToken, path = []) {
   return files;
 }
 
+// Export dei gruppi Splitwise: i CSV nella sottocartella "splitwise" della cartella principale.
+export async function listSplitwise(rootId, accessToken) {
+  const dir = (await children(rootId, accessToken, `mimeType = '${FOLDER}'`)).find((f) => f.name.trim().toLowerCase() === 'splitwise');
+  return dir ? (await children(dir.id, accessToken, "name contains '.csv'")).filter((f) => /\.csv$/i.test(f.name)) : [];
+}
+
 export const downloadFile = (id, accessToken) => api(`/files/${encodeURIComponent(id)}?alt=media&supportsAllDrives=true`, accessToken, true);
 
 const q = (s) => `'${String(s).replace(/\\/g, '\\\\').replace(/'/g, "\\'")}'`;
