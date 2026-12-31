@@ -364,6 +364,36 @@ export function reconcile(txs, groups, me) {
 export const HOUSE_LINES = ['Affitto, condominio e Tari', 'Bollette, internet e telefono', 'Arredo e altro per la casa'];
 const lineOf = (category, row) => (category === 'Affitto' ? HOUSE_LINES[0] : !row || BILLS.test(normText(`${row.desc} ${row.category}`)) ? HOUSE_LINES[1] : HOUSE_LINES[2]);
 
+// Dettaglio delle spese di casa: la prima voce che riconosce la spesa. Per le bollette la categoria di Splitwise vale
+// più della descrizione, perché lo stesso fornitore può vendere luce e gas.
+const HOUSE_DETAIL = {
+  [HOUSE_LINES[0]]: { desc: [['Caparra', '🔑', /CAPARRA|DEPOSITO CAUZ|CAUZIONE/], ['Condominio', '🏢', /CONDOMIN/], ['Tari', '🗑️', /\bTARI\b|RIFIUTI/]], rest: ['Affitto', '🏠'] },
+  [HOUSE_LINES[1]]: {
+    cat: [['Luce', '💡', /ENERGIA|ELECTRIC/], ['Gas e riscaldamento', '🔥', /RISCALDAMENTO|HEAT|\bGAS\b/], ['Acqua', '💧', /ACQUA|WATER/], ['Internet e TV', '📶', /INTERNET/], ['Rifiuti', '🗑️', /RIFIUTI|TRASH/]],
+    desc: [['Internet e TV', '📶', /WIFI|WI FI|INTERNET|FIBRA/], ['Luce', '💡', /ENEL|\bLUCE\b/], ['Gas e riscaldamento', '🔥', /\bGAS\b|A2A|RISCALDAMENTO/], ['Acqua', '💧', /ACQUA/], ['Telefono', '📱', /ILIAD|VODAFONE|\bHO MOBILE|HO\. MOBILE|\bTIM\b|WIND ?TRE|FASTWEB|POSTEMOBILE|TELEFON/]],
+    rest: ['Altre bollette', '🧾'],
+  },
+  [HOUSE_LINES[2]]: { cat: [['Arredamento', '🛋️', /ARREDAMENTO|FURNITURE/], ['Pulizia e casalinghi', '🧹', /CASALINGHI|HOUSEHOLD|PULIZI|CLEANING/]], desc: [['Arredamento', '🛋️', /IKEA|MOBIL[EI]|LETTO|ARMADIO/], ['Pulizia e casalinghi', '🧹', /PULIZI|SCOTTEX|SAPONE|DETERSIV|ASPIRAPOLVERE/]], rest: ['Altro', '📦'] },
+};
+export function houseDetail(line, desc, category = '') {
+  if (/\bSTORNO\b/.test(normText(desc))) return { name: 'Storni', icon: '↩️' };
+  const d = HOUSE_DETAIL[line], hit = (list, text) => list?.find(([, , re]) => re.test(normText(text)));
+  const [name, icon] = hit(d.cat, category) || hit(d.desc, desc) || d.rest;
+  return { name, icon };
+}
+const sumBy = (list, key) => {
+  const m = new Map();
+  for (const e of list) { const k = key(e), x = m.get(k) || { name: k, icon: e.icon, value: 0 }; x.value += e.value; m.set(k, x); }
+  return [...m.values()].filter((x) => Math.abs(x.value) > 0.005).sort((a, b) => b.value - a.value);
+};
+// Dal conto: il negozio scritto dopo "PRESSO", o la causale.
+const bankLabel = (t) => {
+  const d = `${t.details || ''}`.replace(/\s+/g, ' ').trim();
+  const shop = d.match(/PRESSO (.+)$/i)?.[1], to = d.match(/^(\D{3,}?) \d{6,}/)?.[1], by = d.match(/MITT\.: ?(.+?) COD\. ?DISP/i)?.[1];
+  const text = shop || (by ? `Bonifico da ${by}` : /favore di/i.test(t.op) && to ? `Bonifico a ${to}` : t.op || 'Movimento del conto');
+  return text.replace(/\s+/g, ' ').trim().slice(0, 60);
+};
+
 /**
  * Quanto hai speso davvero per casa e viaggi nel periodo: la tua quota delle spese divise più quello che hai
  * pagato solo tu (movimenti del conto non collegati a Splitwise).
@@ -372,9 +402,11 @@ export function houseAndTrips(rec, from, to) {
   const inRange = (d) => (!from || d >= from) && (!to || d <= to);
   const items = rec.items.filter((x) => inRange(x.date));
   const bank = rec.txs.filter((t) => !t.virtual && !rec.links.has(t.id) && inRange(t.date));
-  const lines = new Map(HOUSE_LINES.map((l) => [l, { name: l, split: 0, own: 0 }]));
+  const lines = new Map(HOUSE_LINES.map((l) => [l, { name: l, split: 0, own: 0, entries: [] }]));
   const months = new Set();
   let food = 0;
+  const foodMonths = new Map();
+  const addFood = (d, v) => { food += v; foodMonths.set(d.slice(0, 7), (foodMonths.get(d.slice(0, 7)) || 0) + v); };
   const trips = new Map();
   const tripOf = (g) => { if (!trips.has(g.id)) trips.set(g.id, { ...g, split: 0, own: 0, cost: 0, cats: new Map() }); return trips.get(g.id); };
   const addCat = (t, name, v) => t.cats.set(name, (t.cats.get(name) || 0) + v);
@@ -385,11 +417,11 @@ export function houseAndTrips(rec, from, to) {
   for (const x of items) {
     if (x.trip) { const t = tripOf(x.trip); t.split += x.quota; t.own += x.rest; t.cost += x.row.cost; addCat(t, tripCategory(x.row), x.quota + x.rest); continue; }
     if (x.category === 'Viaggi') { addOther(x.date, x.quota + x.rest); continue; }
-    if (isHome(x.category)) { const l = lines.get(lineOf(x.category, x.row)); l.split += x.quota; l.own += x.rest; months.add(x.date.slice(0, 7)); }
-    else if (x.category === 'Spesa alimentare' && !x.inBank) food += x.quota;
+    if (isHome(x.category)) { const l = lines.get(lineOf(x.category, x.row)); l.split += x.quota; l.own += x.rest; l.entries.push({ date: x.date, desc: x.row.desc, value: x.quota + x.rest, from: x.group.name, ...houseDetail(l.name, x.row.desc, x.row.category) }); months.add(x.date.slice(0, 7)); }
+    else if (x.category === 'Spesa alimentare' && !x.inBank) addFood(x.date, x.quota);
   }
   for (const t of bank) {
-    if (isHome(t.category)) { lines.get(lineOf(t.category)).own -= t.amount; months.add(t.date.slice(0, 7)); }
+    if (isHome(t.category)) { const l = lines.get(lineOf(t.category)); l.own -= t.amount; l.entries.push({ date: t.date, desc: bankLabel(t), value: -t.amount, from: '', ...houseDetail(l.name, `${t.op} ${t.details}`) }); months.add(t.date.slice(0, 7)); }
     if (t.category === 'Viaggi') {
       const d = purchaseDate(t);
       const hit = (rec.trips || []).find((x) => days(x.from, d) >= -1 && days(x.to, d) <= 1);
@@ -397,12 +429,13 @@ export function houseAndTrips(rec, from, to) {
       else addOther(d, -t.amount);
     }
   }
-  for (const t of rec.txs) if (t.category === 'Spesa alimentare' && inRange(t.date)) food -= t.amount;
-  const house = [...lines.values()].map((l) => ({ ...l, total: l.split + l.own }));
+  for (const t of rec.txs) if (t.category === 'Spesa alimentare' && inRange(t.date)) addFood(t.date, -t.amount);
+  const house = [...lines.values()].map((l) => ({ ...l, total: l.split + l.own, parts: sumBy(l.entries, (e) => e.name) }));
+  const homes = sumBy(house.flatMap((l) => l.entries), (e) => e.from);
   const cats = (t) => TRIP_CATEGORIES.map((c) => ({ ...c, value: t.cats.get(c.name) || 0 })).filter((c) => Math.abs(c.value) > 0.005).sort((a, b) => b.value - a.value);
   const list = [...trips.values()].map((t) => ({ ...t, cats: cats(t), total: t.split + t.own })).sort((a, b) => (a.from < b.from ? 1 : -1));
   return {
-    house: { lines: house, total: house.reduce((a, l) => a + l.total, 0), months: months.size, food },
+    house: { lines: house, total: house.reduce((a, l) => a + l.total, 0), months: months.size, food, foodMonths, homes },
     trips: { list, other, otherMonths: [...otherMonths].sort((a, b) => (a[0] < b[0] ? 1 : -1)), total: list.reduce((a, t) => a + t.total, 0) + other },
   };
 }

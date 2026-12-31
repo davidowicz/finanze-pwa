@@ -250,13 +250,57 @@ function houseTripsCard(from, to) {
       : 'Per ora solo quello che è uscito dal conto. Importa i gruppi di Splitwise nella scheda Dati per vedere la tua quota.'),
     h('div', { class: 'job-list' },
       block('Casa', house.total, house.months > 1 ? `circa ${euro(house.total / house.months)} al mese, nei ${house.months} mesi con spese di casa` : house.total ? '' : 'nessuna spesa nel periodo',
-        ...house.lines.filter((l) => Math.abs(l.total) > 0.5).map((l) => line(l.name, l.total)),
-        Math.abs(house.food) > 0.5 ? line('Spesa alimentare', house.food, 'a parte, non è nel totale') : null),
+        ...house.lines.filter((l) => l.entries.length && Math.abs(l.total) > 0.5).map(houseRow),
+        Math.abs(house.food) > 0.5 ? foodRow(house, toList('Spesa alimentare')) : null,
+        house.homes.length > 1 ? h('details', { class: 'trip' }, h('summary', {}, h('span', { class: 'trip-name' }, 'Divise per gruppo')),
+          ...house.homes.map((x) => line(x.name || 'Solo dal conto', x.value))) : null),
       block('Viaggi', trips.total, trips.list.length || trips.other ? '' : 'nessun viaggio nel periodo',
         ...trips.list.map(tripRow),
         Math.abs(trips.other) > 0.5 ? h('details', {}, h('summary', {}, `Altri viaggi, dal conto: ${euro(trips.other)}`),
           ...trips.otherMonths.map(([m, v]) => line(monthLabel(m), v)),
           h('button', { class: 'btn small', onclick: toList('Viaggi') }, 'Vedi i movimenti')) : null)));
+}
+
+// Importi mese per mese, disegnati alla prima apertura: da chiuso il riquadro non ha larghezza.
+function monthlyChart(box, label, byMonth) {
+  const have = [...byMonth.keys()].sort();
+  if (have.length < 3) return () => {};
+  const months = monthRange(have[0], have.at(-1));
+  const chart = h('div', { class: 'chart' });
+  box.append(chart);
+  let done = false;
+  return () => {
+    if (done || !box.open) return;
+    done = true;
+    const color = getComputedStyle(document.documentElement).getPropertyValue('--series-1').trim();
+    requestAnimationFrame(() => lineChart(chart, { months, height: 170, label: `${label}, mese per mese`, series: [{ name: label, color, values: months.map((m) => byMonth.get(m) || 0) }] }));
+  };
+}
+const partRow = (c, top) => h('div', { class: 'trip-cat' }, h('span', { 'aria-hidden': 'true' }, c.icon), h('span', {}, c.name),
+  h('span', { class: 'trip-bar', 'aria-hidden': 'true' }, h('i', { style: `width:${Math.max(0, c.value / top * 100).toFixed(0)}%` })), h('strong', {}, euro(c.value)));
+const zoomHead = (name, sub, total) => h('summary', {}, h('span', { class: 'trip-name' }, name, sub ? h('span', { class: 'muted small' }, sub) : null), h('strong', {}, euro(total)));
+
+// Una voce di casa: aprendola le sotto-voci, l'andamento e le singole spese.
+function houseRow(l) {
+  const entries = l.entries.slice().sort((a, b) => (a.date < b.date ? 1 : -1));
+  const byMonth = new Map();
+  for (const e of entries) byMonth.set(e.date.slice(0, 7), (byMonth.get(e.date.slice(0, 7)) || 0) + e.value);
+  const first = entries.at(-1).date.slice(0, 7), last = entries[0].date.slice(0, 7), n = monthRange(first, last).length;
+  const top = Math.max(...l.parts.map((c) => c.value), 1);
+  const box = h('details', { class: 'trip' },
+    zoomHead(l.name, n > 1 ? `in media ${euro(l.total / n)} al mese, ${monthLabel(first)} – ${monthLabel(last)}` : monthLabel(first), l.total),
+    ...l.parts.map((c) => partRow(c, top)));
+  const draw = monthlyChart(box, l.name, byMonth);
+  box.addEventListener('toggle', draw);
+  box.append(h('details', { class: 'entries' }, h('summary', {}, `Singole spese (${entries.length})`),
+    ...entries.map((e) => h('div', { class: 'cmp-line' }, h('span', {}, `${e.icon} ${e.desc}`, h('span', { class: 'muted small' }, ` · ${fmtDate(e.date)} · ${e.from || 'dal conto'}`)), h('strong', {}, euro(e.value, 2))))));
+  return box;
+}
+function foodRow(house, open) {
+  const box = h('details', { class: 'trip' }, zoomHead('Spesa alimentare', 'a parte, non è nel totale', house.food));
+  box.addEventListener('toggle', monthlyChart(box, 'Spesa alimentare', house.foodMonths));
+  box.append(h('div', { class: 'btn-row' }, h('button', { class: 'btn small', onclick: open }, 'Vedi i movimenti')));
+  return box;
 }
 
 const tripDatesText = (t) => (t.from === t.to ? fmtDate(t.from) : `${fmtDate(t.from).slice(0, 5)} – ${fmtDate(t.to)}`);
@@ -266,9 +310,8 @@ const linkTo = (href, text) => h('a', { class: 'btn small', href, target: '_blan
 function tripRow(t) {
   const top = Math.max(...t.cats.map((c) => c.value), 1);
   return h('details', { class: 'trip' },
-    h('summary', {}, h('span', { class: 'trip-name' }, t.name, h('span', { class: 'muted small' }, tripDatesText(t))), h('strong', {}, euro(t.total))),
-    ...t.cats.map((c) => h('div', { class: 'trip-cat' }, h('span', { 'aria-hidden': 'true' }, c.icon), h('span', {}, c.name),
-      h('span', { class: 'trip-bar', 'aria-hidden': 'true' }, h('i', { style: `width:${Math.max(0, c.value / top * 100).toFixed(0)}%` })), h('strong', {}, euro(c.value)))),
+    zoomHead(t.name, tripDatesText(t), t.total),
+    ...t.cats.map((c) => partRow(c, top)),
     h('div', { class: 'muted small' }, `La tua quota è ${euro(t.split)} su ${euro(t.cost)} di spese divise${Math.abs(t.own) > 0.5 ? `, più ${euro(t.own)} pagati solo da te` : ''}.`),
     h('div', { class: 'btn-row' },
       t.album && albumUrl(t.album) ? linkTo(albumUrl(t.album), 'Apri l\'album') : linkTo(photoSearch(t), 'Cerca le foto'),
