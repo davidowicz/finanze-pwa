@@ -18,7 +18,8 @@ I movimenti restano nel dispositivo (IndexedDB); il repository contiene solo il 
 | `js/charts.js` | Grafici SVG scritti a mano |
 | `js/db.js` | Archivio IndexedDB |
 | `js/payslip.js` | Buste paga: riconoscimento, mese e nome del file |
-| `js/drive.js` | Lettura della cartella Google Drive (facoltativa) |
+| `js/sorting.js` | Decide quali PDF su Drive spostare o rinominare quando sincronizzi |
+| `js/drive.js` | Lettura e riordino della cartella Google Drive (facoltativa) |
 | `sw.js`, `manifest.webmanifest`, `icons/` | Installazione come app e funzionamento offline |
 | `vendor/xlsx.full.min.js` | SheetJS 0.18.5 per leggere i file Excel |
 | `vendor/pdfjs/` | pdf.js 6.5 (Mozilla, licenza Apache 2.0) per leggere i PDF |
@@ -89,7 +90,14 @@ Con questa configurazione la PWA legge da sola la cartella Drive degli estratti 
 
 La cartella può avere sottocartelle (es. `finanze/estratti conto`, `finanze/investimenti/rendiconti titoli`): la PWA le legge fino a tre livelli, tranne quelle il cui nome inizia con `_` (es. `_da_eliminare`).
 
-Cose da sapere: Google mostra l'avviso "app non verificata" (Avanzate → Vai a Finanze PWA), perché l'app legge Drive in sola lettura e non è pubblicata. Con il progetto in stato Testing l'autorizzazione scade ogni 7 giorni e va ridata con un tocco. L'accesso dura un'ora per volta e resta solo nel browser.
+**File messi a mano.** Puoi trascinare i PDF ovunque dentro la cartella (anche nella radice): a ogni "Sincronizza" quelli fuori posto vengono spostati nella cartella giusta e rinominati.
+
+- Un file già nella cartella giusta non si sposta, nemmeno se sta in una sottocartella creata da te; viene rinominato solo se il nome non comincia con una data (le buste paga solo se non hanno il formato `2026-10 Busta paga.pdf`).
+- Se il mese di una busta paga non è chiaro, la PWA lo chiede. Scansioni e PDF con password vanno messi in `buste paga`: lì la PWA sa già cosa sono e chiede solo il mese.
+- I doppioni e i PDF non riconosciuti restano dove sono. Niente viene cancellato.
+- Il riordino chiede a Google il permesso di scrittura (scope `https://www.googleapis.com/auth/drive`, da aggiungere accanto a `drive.readonly`). Per tornare alla sola lettura togli la spunta "Riordina i file quando sincronizzo".
+
+Cose da sapere: Google mostra l'avviso "app non verificata" (Avanzate → Vai a Finanze PWA), perché l'app accede a Drive e non è pubblicata. Con il progetto in stato Testing l'autorizzazione scade ogni 7 giorni e va ridata con un tocco. L'accesso dura un'ora per volta e resta solo nel browser.
 
 ## Modificare il codice
 

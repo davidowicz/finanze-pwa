@@ -3,7 +3,8 @@ import { parseIntesaWorkbook, suggestKeyword, normText } from './intesa.js';
 import { parseIntesaPdf, openPdf, pdfLines, detectPdfType, INVEST_DOC_LABELS } from './intesa-pdf.js';
 import { parseRendicontoTitoli, portfolioStats } from './portfolio.js';
 import { driveTarget, finalName } from './docnames.js';
-import { payslipPeriod, payslipTarget, isArchivedPayslip, monthName, validMonth, PAYSLIP_KINDS } from './payslip.js';
+import { payslipPeriod, payslipTarget, isArchivedPayslip, periodFromName, monthName, validMonth, PAYSLIP_KINDS } from './payslip.js';
+import { MANAGED, stamp, maybeMisplaced, sortPlan } from './sorting.js';
 import { md5 } from './md5.js';
 import './expected.js'; // definisce globalThis.FinanzeExpected (condiviso col service worker)
 const expectedDocs = () => globalThis.FinanzeExpected.expectedDocs(state.meta);
@@ -726,14 +727,17 @@ function driveCard() {
   const clientId = h('input', { class: 'input', value: cfg.clientId, placeholder: 'ID client OAuth, …apps.googleusercontent.com' });
   const folder = h('input', { class: 'input', value: cfg.folder, placeholder: 'Link della cartella Drive (con estratti conto e investimenti, anche in sottocartelle)' });
   const status = h('p', { class: 'muted small' }, cfg.lastSync ? `Ultima sincronizzazione: ${fmtDate(cfg.lastSync.slice(0, 10))}, ${Object.keys(cfg.files || {}).length} file letti.` : 'Mai sincronizzato.');
+  const sort = h('input', { type: 'checkbox', checked: cfg.sort !== false });
   const save = async () => {
+    cfg.sort = sort.checked;
     cfg.clientId = clientId.value.trim(); cfg.folder = folder.value.trim();
     await db.setMeta('drive', cfg);
   };
   return h('section', { class: 'card' },
     h('h2', {}, 'Cartella Google Drive'),
-    note('Indica la cartella principale (es. “finanze”). Sincronizza legge la cartella e le sue sottocartelle (tranne quelle che iniziano con _) e importa solo i PDF nuovi o cambiati. Quando importi PDF dal telefono, la PWA può anche archiviarli qui, già divisi per tipo: la prima volta Google chiede il permesso di scrittura. Configurazione nel README, sezione “Google Drive”.'),
-    h('div', { class: 'form' }, h('label', {}, 'ID client OAuth', clientId), h('label', {}, 'Cartella', folder)),
+    note('Indica la cartella principale (es. “finanze”). Sincronizza legge la cartella e le sue sottocartelle (tranne quelle che iniziano con _) e importa solo i PDF nuovi o cambiati. Se il riordino è attivo, i PDF messi a mano fuori posto vengono spostati nella cartella giusta e rinominati: quelli già in ordine non si toccano e niente viene cancellato. Quando importi PDF dal telefono, la PWA può anche archiviarli qui, già divisi per tipo: per riordinare e archiviare Google chiede il permesso di scrittura. Configurazione nel README, sezione “Google Drive”.'),
+    h('div', { class: 'form' }, h('label', {}, 'ID client OAuth', clientId), h('label', {}, 'Cartella', folder),
+      h('label', { class: 'check' }, sort, 'Riordina i file quando sincronizzo')),
     h('div', { class: 'btn-row' },
       h('button', { class: 'btn primary', onclick: async () => { await save(); await syncDrive(); } }, 'Sincronizza'),
       h('button', { class: 'btn', onclick: async () => { await save(); toast('Impostazioni salvate.'); } }, 'Salva')),
@@ -746,21 +750,30 @@ async function syncDrive() {
   const fid = drive.folderIdFrom(cfg.folder);
   if (!cfg.clientId || !fid) { toast('Inserisci ID client e link della cartella.'); return; }
   try {
-    const tokenValue = await drive.authorize(cfg.clientId);
+    let sorting = cfg.sort !== false;
+    const tokenValue = await drive.authorize(cfg.clientId, { write: sorting });
     const files = await drive.listPdfs(fid, tokenValue);
-    cfg.files = cfg.files || {};
-    const todo = files.filter((f) => cfg.files[f.id] !== (f.md5Checksum || f.modifiedTime));
+    // Se la cartella indicata è già una di quelle per tipo (es. "estratti conto"), non si creano sottocartelle lì dentro.
+    if (sorting && MANAGED.includes(await drive.folderName(fid, tokenValue))) sorting = false;
+    cfg.files = cfg.files || {}; cfg.sorted = cfg.sorted || {};
+    const todo = files.filter((f) => cfg.files[f.id] !== (f.md5Checksum || f.modifiedTime)
+      || (sorting && maybeMisplaced(f) && cfg.sorted[f.id] !== stamp(f)));
     if (!todo.length) {
       cfg.lastSync = new Date().toISOString(); await db.setMeta('drive', cfg);
       toast(`Drive: ${files.length} PDF nella cartella, niente di nuovo.`); render(); return;
     }
     report?.replaceChildren(h('div', { class: 'report' }, `Scarico ${todo.length} PDF da Drive…`));
     const items = [];
-    for (const f of todo) items.push({ name: f.name, data: await drive.downloadFile(f.id, tokenValue), _id: f.id, _v: f.md5Checksum || f.modifiedTime });
-    await importPdfs(items, { fromDrive: true });
+    for (const f of todo) items.push({ name: f.name, data: await drive.downloadFile(f.id, tokenValue), _id: f.id, _v: f.md5Checksum || f.modifiedTime, _file: f });
+    const auto = await importPdfs(items, { fromDrive: true, sorting });
     for (const it of items) cfg.files[it._id] = it._v;
     cfg.lastSync = new Date().toISOString();
     await db.setMeta('drive', cfg);
+    if (auto.length) {
+      const box = h('div', {}, h('p', { class: 'muted small' }, `Riordino ${auto.length} PDF su Drive…`));
+      $('#import-report')?.append(box);
+      box.replaceChildren(archiveReport(await archiveItems(auto, tokenValue), true));
+    }
   } catch (err) {
     toast(`Drive: ${err.message || err}`);
   }
@@ -777,6 +790,7 @@ function isinNames() {
 function uploadBox(uploads) {
   const cfg = state.meta.drive;
   const ready = cfg.clientId && drive.folderIdFrom(cfg.folder);
+  const onDrive = !!uploads[0].file; // file già su Drive da rinominare, non da caricare
   const list = h('ul', { class: 'small' });
   const btn = ready ? h('button', { class: 'btn primary', onclick: () => {
     const missing = uploads.find((u) => !u.skip && u.payslip && !validMonth(u.payslip.month));
@@ -785,15 +799,15 @@ function uploadBox(uploads) {
   } }) : null;
   const refresh = () => {
     const active = uploads.filter((u) => !u.skip);
-    list.replaceChildren(...active.map((u) => h('li', {}, `${u.folder.join(' / ')} / ${finalName(u)}`)));
-    if (btn) { btn.textContent = `Salva su Drive (${active.length})`; btn.disabled = !active.length; }
+    list.replaceChildren(...active.map((u) => h('li', {}, [...(u.file && !u.plan.move ? u.file.path : u.folder), finalName(u)].join(' / '))));
+    if (btn) { btn.textContent = `${onDrive ? 'Sistema' : 'Salva'} su Drive (${active.length})`; btn.disabled = !active.length; }
   };
   const slips = uploads.filter((u) => u.payslip);
   const checks = h('details', { open: slips.some((u) => !u.payslip.sure) },
     h('summary', {}, 'Mese delle buste paga'), ...slips.map((u) => payslipFields(u, refresh)));
   refresh();
   return h('div', { class: 'subform', id: 'upload-box' },
-    h('p', {}, ready
+    h('p', {}, onDrive ? 'Di queste buste paga non è chiaro il mese: controllalo, poi le rinomino su Drive.' : ready
       ? `Vuoi archiviare ${uploads.length === 1 ? 'questo PDF' : 'questi PDF'} nella cartella Drive, già divisi per tipo e rinominati? Quelli già presenti vengono saltati.`
       : `Configura la cartella Google Drive (qui sotto) per archiviare in automatico i PDF nelle cartelle giuste.`),
     h('details', {}, h('summary', {}, 'Dove finiscono'),
@@ -817,38 +831,66 @@ function payslipFields(u, refresh) {
     check ? h('div', { class: 'form' }, h('label', { class: 'check' }, check, 'È una busta paga: archiviala')) : null, fields);
 }
 
+// Mette i PDF al loro posto su Drive: carica quelli importati dal dispositivo, sposta o rinomina quelli già
+// su Drive (u.file). I doppioni (stesso MD5 nella cartella di arrivo) restano dove sono: non si cancella niente.
+async function archiveItems(list, tokenValue, onProgress = () => {}) {
+  const cfg = state.meta.drive;
+  const rootId = drive.folderIdFrom(cfg.folder);
+  cfg.files = cfg.files || {}; cfg.sorted = cfg.sorted || {};
+  const cache = new Map(), filesIn = new Map();
+  const out = { done: 0, same: 0, failed: 0, lines: [] };
+  let i = 0;
+  for (const u of list) {
+    onProgress(++i, list.length);
+    const f = u.file;
+    try {
+      const folderId = f && !u.plan.move ? f.parentId : await drive.ensureFolder(rootId, u.folder, tokenValue, cache);
+      if (!filesIn.has(folderId)) filesIn.set(folderId, await drive.listFolderFiles(folderId, tokenValue));
+      const present = filesIn.get(folderId).filter((x) => x.id !== f?.id);
+      // Stesso contenuto (md5) nella stessa cartella = documento già archiviato, anche con un altro nome.
+      const twin = present.find((x) => x.md5Checksum && x.md5Checksum === u.md5);
+      if (twin) {
+        out.same++;
+        if (f) { cfg.sorted[f.id] = stamp(f); out.lines.push(`${where(f)}: doppione di ${twin.name}, lasciato dov'è`); }
+        continue;
+      }
+      const wanted = f && !u.plan.rename ? f.name : finalName(u);
+      let name = wanted;
+      for (let n = 2; present.some((x) => x.name === name); n++) name = `${wanted.replace(/\.pdf$/i, '')} (${n}).pdf`;
+      const res = f ? await drive.moveFile(f.id, { from: f.parentId, to: folderId, name }, tokenValue) : await drive.uploadPdf(folderId, name, u.bytes, tokenValue);
+      filesIn.set(folderId, [...present, res]);
+      cfg.files[res.id] = res.md5Checksum || res.modifiedTime; // la prossima sincronizzazione non lo reimporta
+      const dest = f && !u.plan.move ? f.path : u.folder;
+      out.lines.push(f ? `${where(f)} → ${[...dest, name].join(' / ')}` : [...dest, name].join(' / '));
+      out.done++;
+    } catch (err) {
+      if (!f || !drive.hasValidToken()) throw err;
+      out.failed++; out.lines.push(`${where(f)}: non spostato (${err.message || err})`);
+    }
+  }
+  await db.setMeta('drive', cfg);
+  return out;
+}
+const where = (f) => [...f.path, f.name].join(' / ');
+
+function archiveReport(r, onDrive) {
+  const n = r.done;
+  return h('div', { class: 'report' },
+    h('strong', {}, (onDrive ? `${n} PDF ${n === 1 ? 'riordinato' : 'riordinati'} su Drive` : `${n} PDF salvati su Drive`)
+      + (r.same ? (onDrive ? `, ${r.same} ${r.same === 1 ? 'doppione' : 'doppioni'}` : `, ${r.same} c'erano già`) : '') + (r.failed ? `, ${r.failed} non spostati` : '') + '.'),
+    r.lines.length ? h('ul', { class: 'small' }, ...r.lines.map((l) => h('li', {}, l))) : null);
+}
+
 async function uploadPending() {
   const cfg = state.meta.drive;
   const list = (state.pendingUploads || []).filter((u) => !u.skip);
   const out = $('#upload-report');
-  const rootId = drive.folderIdFrom(cfg.folder);
-  if (!list.length || !rootId) return;
+  if (!list.length || !drive.folderIdFrom(cfg.folder)) return;
   try {
     const tokenValue = await drive.authorize(cfg.clientId, { write: true });
-    const cache = new Map(), filesIn = new Map();
-    let done = 0, same = 0;
-    const lines = [];
-    for (const u of list) {
-      out?.replaceChildren(h('p', { class: 'muted small' }, `Salvo ${done + same + 1} di ${list.length}…`));
-      const folderId = await drive.ensureFolder(rootId, u.folder, tokenValue, cache);
-      if (!filesIn.has(folderId)) filesIn.set(folderId, await drive.listFolderFiles(folderId, tokenValue));
-      const present = filesIn.get(folderId);
-      // Stesso contenuto (md5) nella stessa cartella = documento già archiviato, anche con un altro nome.
-      if (present.some((x) => x.md5Checksum === u.md5)) { same++; continue; }
-      let name = finalName(u);
-      for (let i = 2; present.some((x) => x.name === name); i++) name = finalName({ name: `${u.name.replace(/\.pdf$/i, '')} (${i})` });
-      const res = await drive.uploadPdf(folderId, name, u.bytes, tokenValue);
-      present.push(res);
-      cfg.files = cfg.files || {};
-      cfg.files[res.id] = res.md5Checksum || res.modifiedTime; // la prossima sincronizzazione non lo reimporta
-      lines.push(`${u.folder.join(' / ')} / ${name}`);
-      done++;
-    }
-    await db.setMeta('drive', cfg);
+    const r = await archiveItems(list, tokenValue, (i, n) => out?.replaceChildren(h('p', { class: 'muted small' }, `Salvo ${i} di ${n}…`)));
     state.pendingUploads = [];
-    out?.replaceChildren(h('div', { class: 'report' },
-      h('strong', {}, `${done} PDF salvati su Drive${same ? `, ${same} c'erano già` : ''}.`),
-      lines.length ? h('ul', { class: 'small' }, ...lines.map((l) => h('li', {}, l))) : null));
+    out?.replaceChildren(archiveReport(r, !!list[0].file));
   } catch (err) {
     out?.replaceChildren(h('p', { class: 'warn small' }, `Drive: ${err.message || err}`));
     const btn = $('#upload-box button'); if (btn) btn.disabled = false;
@@ -933,7 +975,7 @@ function loadPdfjs() {
   return pdfjsPromise;
 }
 
-async function importPdfs(files, { fromDrive = false } = {}) {
+async function importPdfs(files, { fromDrive = false, sorting = false } = {}) {
   $('#import-report')?.replaceChildren(h('div', { class: 'report' }, `Leggo ${files.length} file…`));
   const lib = await loadPdfjs();
   state.meta.statements = state.meta.statements || {};
@@ -945,11 +987,14 @@ async function importPdfs(files, { fromDrive = false } = {}) {
   const toArchive = [];
   const unknown = []; // PDF non riconosciuti o protetti da password: si possono archiviare a mano come busta paga
   let payslips = 0;
-  const queue = async (f, bytes, doc, type, parsed) => { if (!fromDrive && bytes) toArchive.push({ f, bytes, doc, type, parsed }); };
+  const left = []; // PDF su Drive non riconosciuti: restano dove sono
+  const inPayslips = (f) => sorting && f._file.path[0] === 'buste paga';
+  const byHand = { month: null, kind: 'mensile', sure: false };
+  const queue = async (f, bytes, doc, type, parsed) => { if (sorting || (!fromDrive && bytes)) toArchive.push({ f, bytes, doc, type, parsed }); };
   for (const f of files.sort((a, b) => a.name.localeCompare(b.name))) {
     let bytes = null;
     try {
-      if (fromDrive && isArchivedPayslip(f.name)) { payslips++; continue; }
+      if (fromDrive && isArchivedPayslip(f.name)) { payslips++; await queue(f, null, null, 'busta-paga', periodFromName(f.name)); continue; }
       const raw = f.data || new Uint8Array(await f.arrayBuffer());
       bytes = fromDrive ? null : raw.slice(); // pdf.js si prende il buffer: ne teniamo una copia per Drive
       const doc = await openPdf(raw, lib);
@@ -974,6 +1019,9 @@ async function importPdfs(files, { fromDrive = false } = {}) {
         continue;
       }
       if (type !== 'estratto-conto') {
+        // Una scansione messa a mano in "buste paga" è una busta paga: manca solo il mese.
+        if (inPayslips(f)) { payslips++; await queue(f, null, doc, 'busta-paga', { ...byHand }); continue; }
+        if (sorting) left.push(f);
         if (bytes) unknown.push({ name: f.name, bytes });
         rows.push({ file: f.name, label: '', key: '9998', text: 'non riconosciuto: non è un estratto conto, un rendiconto titoli o una busta paga leggibile', bad: true });
         continue;
@@ -992,6 +1040,7 @@ async function importPdfs(files, { fromDrive = false } = {}) {
       state.meta.imports.push({ at: new Date().toISOString(), file: f.name, added: fresh.length, duplicates: dup + crossDup });
     } catch (err) {
       const locked = err?.name === 'PasswordException';
+      if (locked && inPayslips(f)) { payslips++; await queue(f, null, null, 'busta-paga', { ...byHand }); continue; }
       if (locked && bytes) unknown.push({ name: f.name, bytes });
       rows.push({ file: f.name, label: '', key: '9999', text: locked ? 'protetto da password, non posso leggerlo' : `non letto: ${err.message || err}`, bad: true });
     }
@@ -1000,28 +1049,38 @@ async function importPdfs(files, { fromDrive = false } = {}) {
   const nSkipped = Object.values(skipped).reduce((a, n) => a + n, 0);
   if (nSkipped) rows.push({ label: '', text: `${nSkipped} altri documenti degli investimenti riconosciuti (${Object.entries(skipped).map(([k, n]) => `${n} ${k}`).join(', ')}): i numeri sono già nei rendiconti titoli, li puoi comunque archiviare su Drive` });
   const names = isinNames();
-  const uploads = [];
+  const uploads = [], auto = [];
+  for (const f of left) state.meta.drive.sorted[f._file.id] = stamp(f._file);
   for (const a of toArchive) {
-    try { uploads.push({ ...(await driveTarget(a.doc, a.type, a.parsed, names, a.f.name)), bytes: a.bytes, md5: md5(a.bytes), source: a.f.name, payslip: a.type === 'busta-paga' ? { ...a.parsed } : null }); } catch { /* senza nome non si archivia */ }
+    try {
+      const u = { ...(await driveTarget(a.doc, a.type, a.parsed, names, a.f.name)), source: a.f.name, payslip: a.type === 'busta-paga' ? { ...a.parsed } : null };
+      if (!sorting) { uploads.push({ ...u, bytes: a.bytes, md5: md5(a.bytes) }); continue; }
+      const file = a.f._file;
+      const plan = sortPlan(file, u);
+      if (!plan) { state.meta.drive.sorted[file.id] = stamp(file); continue; }
+      // Mese incerto: prima lo conferma la persona. Il resto si sistema da solo.
+      (u.payslip && !u.payslip.sure ? uploads : auto).push({ ...u, file, plan, md5: file.md5Checksum });
+    } catch { /* senza nome non si archivia */ }
   }
   for (const x of unknown) {
     const payslip = { month: null, kind: 'mensile', sure: false };
     uploads.push({ ...payslipTarget(payslip), bytes: x.bytes, md5: md5(x.bytes), source: x.name, payslip, manual: true, skip: true });
   }
-  if (payslips && fromDrive) rows.push({ label: '', text: `${payslips} ${payslips === 1 ? 'busta paga' : 'buste paga'} già in archivio` });
+  if (payslips && fromDrive) rows.push({ label: '', text: `${payslips} ${payslips === 1 ? 'busta paga' : 'buste paga'} nella cartella Drive` });
   state.pendingUploads = uploads;
   await db.setMeta('statements', state.meta.statements);
   await db.setMeta('imports', state.meta.imports);
   if (portfolioCount) await db.setMeta('portfolio', state.meta.portfolio);
   render();
   const gaps = statementsSummary().gaps;
-  if (!$('#import-report')) { toast(`${added} movimenti nuovi da ${files.length} PDF${portfolioCount ? `, ${portfolioCount} rendiconti titoli` : ''}${payslips ? `, ${payslips} ${payslips === 1 ? 'busta paga' : 'buste paga'}` : ''}.`); return; }
+  if (!$('#import-report')) { toast(`${added} movimenti nuovi da ${files.length} PDF${portfolioCount ? `, ${portfolioCount} rendiconti titoli` : ''}${payslips ? `, ${payslips} ${payslips === 1 ? 'busta paga' : 'buste paga'}` : ''}.`); return auto; }
   $('#import-report').replaceChildren(h('div', { class: `report ${rows.some((r) => r.bad) ? 'error' : ''}` },
     h('strong', {}, `${added} movimenti nuovi da ${files.length} file${portfolioCount ? `, ${portfolioCount} rendiconti titoli` : ''}${payslips ? `, ${payslips} ${payslips === 1 ? 'busta paga' : 'buste paga'}` : ''}`),
     h('ul', {}, ...rows.map((r) => h('li', { class: r.bad ? 'warn' : '' }, r.label || r.file ? `${r.label || r.file}: ${r.text}` : r.text))),
     gaps.length ? h('p', { class: 'warn small' }, (gaps.length === 1 ? 'Manca un estratto conto' : `Mancano ${gaps.length} estratti conto`) + ': vedi "Dati presenti".') : null,
     uncat ? h('button', { class: 'btn primary', onclick: () => { state.filter = { q: '', category: '', only: 'uncat' }; go('list'); } }, `Categorizza ${uncat} movimenti`) : null,
     uploads.length ? uploadBox(uploads) : null));
+  return auto;
 }
 
 async function importExcel(file) {

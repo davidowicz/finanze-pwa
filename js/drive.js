@@ -3,7 +3,7 @@
 // e dura circa un'ora; i file vengono letti solo in lettura (scope drive.readonly).
 const GIS_SRC = 'https://accounts.google.com/gsi/client';
 // Lettura: solo lettura. Scrittura (salvare i PDF nelle cartelle giuste): accesso completo a Drive, chiesto
-// solo quando tocchi "Salva su Drive". Con drive.file non si può scrivere nelle cartelle create da te.
+// quando tocchi "Salva su Drive" o quando Sincronizza deve riordinare i file. Con drive.file non si può scrivere nelle cartelle create da te.
 const SCOPE = 'https://www.googleapis.com/auth/drive.readonly';
 const SCOPE_WRITE = 'https://www.googleapis.com/auth/drive';
 const API = 'https://www.googleapis.com/drive/v3';
@@ -69,15 +69,16 @@ async function api(path, accessToken, asBuffer = false, init = {}) {
 }
 
 // PDF della cartella e delle sue sottocartelle (fino a 3 livelli: es. finanze/estratti conto, finanze/investimenti/rendiconti titoli).
-export async function listPdfs(folderId, accessToken, depth = 0) {
+// Ogni file porta con sé la cartella in cui sta: parentId e path, relativo alla cartella principale.
+export async function listPdfs(folderId, accessToken, path = []) {
   const files = [];
   let pageToken = '';
   do {
     const q = encodeURIComponent(`'${folderId}' in parents and trashed = false and (mimeType = 'application/pdf' or mimeType = 'application/vnd.google-apps.folder')`);
     const r = await api(`/files?q=${q}&fields=nextPageToken,files(id,name,mimeType,modifiedTime,size,md5Checksum)&pageSize=1000&supportsAllDrives=true&includeItemsFromAllDrives=true${pageToken ? `&pageToken=${pageToken}` : ''}`, accessToken);
     for (const f of r.files || []) {
-      if (f.mimeType === 'application/pdf') files.push(f);
-      else if (depth < 3 && !/^_/.test(f.name)) files.push(...await listPdfs(f.id, accessToken, depth + 1)); // le cartelle che iniziano con _ (es. _da_eliminare) sono ignorate
+      if (f.mimeType === 'application/pdf') files.push({ ...f, parentId: folderId, path });
+      else if (path.length < 3 && !/^_/.test(f.name)) files.push(...await listPdfs(f.id, accessToken, [...path, f.name])); // le cartelle che iniziano con _ (es. _da_eliminare) sono ignorate
     }
     pageToken = r.nextPageToken || '';
   } while (pageToken);
@@ -113,6 +114,16 @@ export async function ensureFolder(rootId, path, accessToken, cache = new Map())
 
 // File PDF già presenti in una cartella (nome e dimensione), per non caricare doppioni.
 export const listFolderFiles = (folderId, accessToken) => children(folderId, accessToken, "mimeType = 'application/pdf'");
+
+export const folderName = async (id, accessToken) => (await api(`/files/${encodeURIComponent(id)}?fields=name&supportsAllDrives=true`, accessToken)).name;
+
+// Sposta e/o rinomina un file già su Drive (stesso ID e stesso contenuto).
+export function moveFile(id, { from, to, name }, accessToken) {
+  const move = from !== to ? `&addParents=${encodeURIComponent(to)}&removeParents=${encodeURIComponent(from)}` : '';
+  return api(`/files/${encodeURIComponent(id)}?fields=id,name,size,md5Checksum,modifiedTime&supportsAllDrives=true${move}`, accessToken, false, {
+    method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name }),
+  });
+}
 
 export async function uploadPdf(folderId, name, bytes, accessToken) {
   const form = new FormData();

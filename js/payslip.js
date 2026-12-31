@@ -76,3 +76,7 @@ export const payslipTarget = ({ month, kind }) => ({
 });
 // Nome dato dalla PWA: rileggendo la cartella Drive basta quello, anche per scansioni e PDF con password.
 export const isArchivedPayslip = (name) => /^20\d\d-(0[1-9]|1[0-2]) Busta paga\b/i.test(name);
+export function periodFromName(name) {
+  const m = String(name).match(/^(20\d\d-\d\d) Busta paga(?: (tredicesima|quattordicesima))?/i);
+  return { month: m[1], kind: (m[2] || 'mensile').toLowerCase(), sure: true };
+}
