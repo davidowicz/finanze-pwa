@@ -88,13 +88,26 @@ export function tripDates(g) {
   return best.length ? { from: best[0], to: best.at(-1) } : span(g);
 }
 
+// Nome che Splitwise dà a tutti gli export: "export.csv", "export (3).csv".
+export const isGenericName = (fileName) => /^export([ _(-].*)?(\.csv)?$/i.test(fileName.trim());
+
+// Nome da dare al file su Drive, o null se va lasciato com'è: si rinominano solo gli export generici dei gruppi
+// a cui hai dato un nome. Se il nome è già preso (export più vecchio dello stesso gruppo) si aggiunge la data.
+export function driveName(g, fileName, taken) {
+  if (!isGenericName(fileName) || g.name === describeGroup(g).name) return null;
+  const base = g.name.replace(/[^\p{L}\p{N} ._-]+/gu, ' ').replace(/\s+/g, ' ').trim();
+  if (!base || isGenericName(base)) return null;
+  const used = new Set(taken.map((n) => n.toLowerCase()));
+  return [`${base}.csv`, `${base} ${g.exportedAt || ''}.csv`].find((n) => !used.has(n.toLowerCase())) || null;
+}
+
 // Proposta iniziale, correggibile: spese su più di 45 giorni = casa, altrimenti viaggio. Splitwise non scrive
 // il nome del gruppo nel file: si usa quello del file, se non è un generico "export (3).csv".
 export function describeGroup(g, fileName = '') {
   const { from, to } = span(g);
   const type = days(from, to) > 45 ? 'casa' : 'viaggio';
-  const base = fileName.replace(/\.csv$/i, '').replace(/\s*\(\d+\)$/, '').trim();
-  const generic = !base || /^export([ _-].*)?$/i.test(base);
+  const base = fileName.replace(/\.csv$/i, '').replace(/\s*\(\d+\)$/, '').replace(/ 20\d\d-\d\d-\d\d$/, '').trim();
+  const generic = !base || isGenericName(fileName);
   return { type, name: !generic ? base : type === 'casa' ? `Casa, ${my(from)} – ${my(to)}` : `Viaggio di ${my(tripDates(g).from)}` };
 }
 
@@ -129,18 +142,22 @@ export function addGroup(groups, parsed, fileName, id, now) {
   if (!cur) { groups.push({ id, ...auto, ...parsed, updatedAt: now }); return 'nuovo'; }
   if ((parsed.exportedAt || '') < (cur.exportedAt || '')) return 'invariato';
   const same = JSON.stringify([cur.members, cur.rows]) === JSON.stringify([parsed.members, parsed.rows]);
-  const rename = !cur.edited && auto.name !== cur.name && !/^export/i.test(fileName);
+  const rename = !cur.edited && auto.name !== cur.name && !isGenericName(fileName);
   if (same && !rename) { cur.exportedAt = parsed.exportedAt; return 'invariato'; }
   Object.assign(cur, parsed, rename ? { name: auto.name } : {}, { updatedAt: now });
   return 'aggiornato';
 }
 
-// Unisce i gruppi di un backup: vince la versione modificata per ultima.
+// Unisce i gruppi di un backup: vince la versione modificata per ultima. L'id resta quello di questo dispositivo.
 export function mergeGroups(mine, incoming) {
   const out = mine.slice();
   for (const g of incoming || []) {
     const i = out.findIndex((x) => x.id === g.id || sameGroup(x, g));
-    if (i < 0) out.push(g); else if ((g.updatedAt || '') > (out[i].updatedAt || '')) out[i] = g;
+    if (i < 0) { out.push(g); continue; }
+    const cur = out[i], newer = (g.updatedAt || '') > (cur.updatedAt || '');
+    // Un nome scelto da te vale più di uno proposto dall'app, anche se è stato scritto prima.
+    const named = !!g.edited === !!cur.edited ? (newer ? g : cur) : g.edited ? g : cur;
+    out[i] = { ...(newer ? g : cur), id: cur.id, name: named.name, type: named.type, edited: named.edited };
   }
   return out;
 }

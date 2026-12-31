@@ -6,7 +6,7 @@ import { driveTarget, finalName } from './docnames.js';
 import { payslipPeriod, payslipTarget, isArchivedPayslip, periodFromName, payslipAmounts, payslipEmployer, employerFolder, matchesEmployer, payslipKey, payslipRows, sameSlipEmployer, certificateYear, READER, monthName, validMonth, PAYSLIP_KINDS } from './payslip.js';
 import { MANAGED, stamp, maybeMisplaced, sortPlan } from './sorting.js';
 import { compareJobs, REGIMES, LOCAL_TAX } from './compare.js';
-import { isSplitwiseCsv, parseSplitwise, addGroup, mergeGroups, guessMe, reconcile, houseAndTrips, tripDates, span } from './splitwise.js';
+import { sameGroup, driveName, isSplitwiseCsv, parseSplitwise, addGroup, mergeGroups, guessMe, reconcile, houseAndTrips, tripDates, span } from './splitwise.js';
 import { md5 } from './md5.js';
 import './expected.js'; // definisce globalThis.FinanzeExpected (condiviso col service worker)
 const expectedDocs = () => globalThis.FinanzeExpected.expectedDocs(state.meta);
@@ -955,7 +955,7 @@ function splitwiseCard() {
   const open = state.split?.open || [];
   return h('section', { class: 'card', id: 'splitwise' },
     h('h2', {}, 'Spese divise (Splitwise)'),
-    note('Su Splitwise apri un gruppo, ingranaggio, “Export as spreadsheet”, e importa qui il CSV oppure mettilo su Drive nella sottocartella “splitwise”: lo legge Sincronizza. Per aggiornare un gruppo basta esportarlo di nuovo. Il file non contiene il nome del gruppo: rinominalo prima di importarlo (es. “Vacanza al mare.csv”) o correggi il nome qui.'),
+    note('Su Splitwise apri un gruppo, ingranaggio, “Export as spreadsheet”, e importa qui il CSV oppure mettilo su Drive nella sottocartella “splitwise”: lo legge Sincronizza. Per aggiornare un gruppo basta esportarlo di nuovo. Il file non contiene il nome del gruppo: dagli un nome tu, per esempio “Vacanza al mare.csv”, oppure scrivilo qui con Modifica: alla sincronizzazione successiva anche il file su Drive prende quel nome.'),
     h('div', { class: 'btn-row' }, h('button', { class: 'btn', onclick: () => file.click() }, 'Importa CSV di Splitwise'), file),
     sw.groups.length ? h('div', { class: 'form' }, h('label', {}, 'Su Splitwise sei', me),
       h('label', { class: 'check' }, count, 'Nei totali conta la mia quota, non quanto ho anticipato')) : null,
@@ -1013,18 +1013,32 @@ async function importSplitwise(files) {
   return ok;
 }
 
-// CSV dei gruppi nella sottocartella "splitwise": solo quelli nuovi, cambiati o rinominati.
-async function syncSplitwise(cfg, fid, tokenValue) {
+// CSV dei gruppi nella sottocartella "splitwise": legge solo quelli nuovi, cambiati o rinominati. Se il riordino è
+// attivo, gli "export (3).csv" dei gruppi a cui hai dato un nome prendono quel nome anche su Drive.
+async function syncSplitwise(cfg, fid, tokenValue, rename) {
   cfg.split = cfg.split || {};
   const mark = (f) => `${f.md5Checksum || f.size}|${f.name}`;
-  const todo = (await drive.listSplitwise(fid, tokenValue)).filter((f) => cfg.split[f.id] !== mark(f));
-  if (!todo.length) return 0;
+  const all = await drive.listSplitwise(fid, tokenValue);
   const files = [];
-  for (const f of todo) files.push({ name: f.name, text: new TextDecoder().decode(await drive.downloadFile(f.id, tokenValue)), f });
-  const ok = await importSplitwise(files);
-  for (const x of files) if (ok.includes(x.name)) cfg.split[x.f.id] = mark(x.f);
+  for (const f of all.filter((x) => cfg.split[x.id]?.mark !== mark(x))) files.push({ name: f.name, text: new TextDecoder().decode(await drive.downloadFile(f.id, tokenValue)), f });
+  if (files.length) {
+    const ok = await importSplitwise(files);
+    for (const x of files) if (ok.includes(x.name)) {
+      const parsed = parseSplitwise(x.text);
+      cfg.split[x.f.id] = { mark: mark(x.f), group: state.meta.splitwise.groups.find((g) => sameGroup(g, parsed))?.id };
+    }
+  }
+  let renamed = 0;
+  if (rename) for (const f of all) {
+    const g = state.meta.splitwise.groups.find((x) => x.id === cfg.split[f.id]?.group);
+    const name = g && driveName(g, f.name, all.map((x) => x.name));
+    if (!name) continue;
+    await drive.moveFile(f.id, { name }, tokenValue);
+    f.name = name; cfg.split[f.id].mark = mark(f); renamed++;
+  }
   await db.setMeta('drive', cfg);
-  return todo.length;
+  if (renamed) toast(`Drive: ${renamed} file di Splitwise rinominati.`);
+  return files.length + renamed;
 }
 
 async function syncDrive() {
@@ -1034,7 +1048,7 @@ async function syncDrive() {
   try {
     let sorting = cfg.sort !== false;
     const tokenValue = await drive.authorize(cfg.clientId, { write: sorting });
-    const groups = await syncSplitwise(cfg, fid, tokenValue);
+    const groups = await syncSplitwise(cfg, fid, tokenValue, sorting);
     const files = await drive.listPdfs(fid, tokenValue);
     // Se la cartella indicata è già una di quelle per tipo (es. "estratti conto"), non si creano sottocartelle lì dentro.
     if (sorting && MANAGED.includes(await drive.folderName(fid, tokenValue))) sorting = false;
