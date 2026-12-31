@@ -251,6 +251,18 @@ dialog::backdrop { background: rgba(0,0,0,.4); }
 .cmp-big .small { font-weight: 400; }
 .cmp-line { display: flex; justify-content: space-between; gap: 12px; padding: 4px 0; border-bottom: 1px solid var(--grid); font-size: 13.5px; }
 .cmp-line strong { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.trip { border-bottom: 1px solid var(--grid); font-size: 13.5px; }
+.trip > summary { display: flex; align-items: center; gap: 8px; font-weight: 400; }
+.trip-name { flex: 1; min-width: 0; }
+.trip-name .small { display: block; }
+.trip strong { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.trip-cat { display: grid; grid-template-columns: 22px minmax(0, 1fr) 72px 64px; gap: 8px; align-items: center; padding: 3px 0; }
+.trip-cat strong { text-align: right; font-weight: 550; }
+.trip-bar { height: 8px; border-radius: 4px; background: var(--grid); overflow: hidden; }
+.trip-bar i { display: block; height: 100%; border-radius: 4px; background: var(--accent); }
+a.btn { display: inline-flex; align-items: center; justify-content: center; color: var(--text-primary); text-decoration: none; }
+.trip-pick { max-height: 40vh; overflow: auto; }
+.form .trip-pick label.check { padding: 6px 0; font-size: 13px; }
 .payslip { margin: 8px 0 14px; }
 .payslip .form { flex-flow: row wrap; gap: 8px; }
 .payslip .form label:not(.check) { flex: 1 1 160px; min-width: 0; }

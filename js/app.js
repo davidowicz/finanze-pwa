@@ -6,7 +6,7 @@ import { driveTarget, finalName } from './docnames.js';
 import { payslipPeriod, payslipTarget, isArchivedPayslip, periodFromName, payslipAmounts, payslipEmployer, employerFolder, matchesEmployer, payslipKey, payslipRows, sameSlipEmployer, certificateYear, READER, monthName, validMonth, PAYSLIP_KINDS } from './payslip.js';
 import { MANAGED, stamp, maybeMisplaced, sortPlan } from './sorting.js';
 import { compareJobs, REGIMES, LOCAL_TAX } from './compare.js';
-import { sameGroup, driveName, isSplitwiseCsv, parseSplitwise, addGroup, mergeGroups, guessMe, reconcile, houseAndTrips, tripDates, span } from './splitwise.js';
+import { sameGroup, driveName, isSplitwiseCsv, parseSplitwise, addGroup, mergeGroups, guessMe, reconcile, houseAndTrips, tripDates, span, proposeTrips, tripCandidates, albumUrl, longDate } from './splitwise.js';
 import { md5 } from './md5.js';
 import './expected.js'; // definisce globalThis.FinanzeExpected (condiviso col service worker)
 const expectedDocs = () => globalThis.FinanzeExpected.expectedDocs(state.meta);
@@ -238,7 +238,6 @@ function houseTripsCard(from, to) {
   const rec = state.split || { txs: state.txs, items: [], links: new Map() };
   const x = houseAndTrips(rec, from, to);
   const line = (label, value, sub) => h('div', { class: 'cmp-line' }, h('span', {}, label, sub ? h('span', { class: 'muted small' }, ` · ${sub}`) : null), h('strong', {}, euro(value)));
-  const dates = (t) => (t.from === t.to ? fmtDate(t.from) : `${fmtDate(t.from).slice(0, 5)} – ${fmtDate(t.to)}`);
   const toList = (category) => () => { state.filter = { q: '', category, only: '' }; go('list'); };
   const { house, trips } = x;
   const block = (title, total, sub, ...rest) => h('div', { class: 'job' }, h('div', { class: 'cmp-head' }, h('span', { class: 'job-name' }, title)),
@@ -253,14 +252,29 @@ function houseTripsCard(from, to) {
         ...house.lines.filter((l) => Math.abs(l.total) > 0.5).map((l) => line(l.name, l.total)),
         Math.abs(house.food) > 0.5 ? line('Spesa alimentare', house.food, 'a parte, non è nel totale') : null),
       block('Viaggi', trips.total, trips.list.length || trips.other ? '' : 'nessun viaggio nel periodo',
-        ...trips.list.map((t) => h('div', { class: 'cmp-line' },
-          h('span', {}, t.group.name, h('span', { class: 'muted small' }, ` · ${dates(t)}`),
-            h('div', { class: 'muted small' }, `la tua quota ${euro(t.split)} su ${euro(t.cost)} di spese del gruppo${Math.abs(t.own) > 0.5 ? `, più ${euro(t.own)} pagati solo da te` : ''}`)),
-          h('strong', {}, euro(t.total)))),
+        ...trips.list.map(tripRow),
         Math.abs(trips.other) > 0.5 ? h('details', {}, h('summary', {}, `Altri viaggi, dal conto: ${euro(trips.other)}`),
           ...trips.otherMonths.map(([m, v]) => line(monthLabel(m), v)),
           h('button', { class: 'btn small', onclick: toList('Viaggi') }, 'Vedi i movimenti')) : null)));
 }
+
+const tripDatesText = (t) => (t.from === t.to ? fmtDate(t.from) : `${fmtDate(t.from).slice(0, 5)} – ${fmtDate(t.to)}`);
+const linkTo = (href, text) => h('a', { class: 'btn small', href, target: '_blank', rel: 'noopener noreferrer' }, text);
+
+// Un viaggio: totale, e aprendolo le spese per categoria (le icone di Splitwise) e le foto.
+function tripRow(t) {
+  const top = Math.max(...t.cats.map((c) => c.value), 1);
+  return h('details', { class: 'trip' },
+    h('summary', {}, h('span', { class: 'trip-name' }, t.name, h('span', { class: 'muted small' }, tripDatesText(t))), h('strong', {}, euro(t.total))),
+    ...t.cats.map((c) => h('div', { class: 'trip-cat' }, h('span', { 'aria-hidden': 'true' }, c.icon), h('span', {}, c.name),
+      h('span', { class: 'trip-bar', 'aria-hidden': 'true' }, h('i', { style: `width:${Math.max(0, c.value / top * 100).toFixed(0)}%` })), h('strong', {}, euro(c.value)))),
+    h('div', { class: 'muted small' }, `La tua quota è ${euro(t.split)} su ${euro(t.cost)} di spese divise${Math.abs(t.own) > 0.5 ? `, più ${euro(t.own)} pagati solo da te` : ''}.`),
+    h('div', { class: 'btn-row' },
+      t.album && albumUrl(t.album) ? linkTo(albumUrl(t.album), 'Apri l\'album') : linkTo(photoSearch(t), 'Cerca le foto'),
+      h('button', { class: 'btn small', onclick: () => tripDialog(t.group, t.source) }, t.album ? 'Modifica' : 'Modifica o collega album')));
+}
+// Google Foto non fa più leggere la libreria alle app: si apre la sua ricerca sul mese del viaggio.
+const photoSearch = (t) => `https://photos.google.com/search/${encodeURIComponent(longDate(t.from).replace(/^\d+ /, ''))}`;
 
 // Piani di accumulo ancora attivi: ultima rata entro 45 giorni dall'ultimo movimento.
 function activePlans() {
@@ -939,7 +953,7 @@ function driveCard() {
 }
 
 // Gruppi Splitwise importati: nome e tipo si correggono qui.
-const GROUP_TYPES = { casa: 'Casa', viaggio: 'Viaggio', ignora: 'Non contare' };
+const GROUP_TYPES = { casa: 'Casa', viaggio: 'Viaggio', misto: 'Spese miste e più viaggi', ignora: 'Non contare' };
 function splitwiseCard() {
   const sw = state.meta.splitwise;
   const file = h('input', { type: 'file', accept: '.csv,text/csv', multiple: true, hidden: true });
@@ -963,11 +977,18 @@ function splitwiseCard() {
     ...sw.groups.slice().sort((a, b) => (span(a).from < span(b).from ? 1 : -1)).map((g) => {
       const d = g.type === 'viaggio' ? tripDates(g) : span(g);
       const other = g.currencies.filter((c) => c !== 'EUR');
-      return h('div', { class: 'phase-row' },
+      const row = h('div', { class: 'phase-row' },
         h('div', {}, h('strong', {}, g.name), h('div', { class: 'muted small' }, `${GROUP_TYPES[g.type]} · ${fmtDate(d.from)} – ${fmtDate(d.to)} · ${g.rows.filter((r) => !r.payment).length} spese`),
           sw.me && !g.members.includes(sw.me) ? h('div', { class: 'warn small' }, 'In questo gruppo il tuo nome non c\'è: non viene contato.') : null,
           other.length ? h('div', { class: 'warn small' }, `Le spese in ${other.join(', ')} non sono contate.`) : null),
         h('button', { class: 'btn small', 'aria-label': `Modifica ${g.name}`, onclick: () => groupDialog(g) }, 'Modifica'));
+      if (g.type !== 'misto') return row;
+      const trips = (g.trips || []).slice().sort((a, b) => (a.from < b.from ? 1 : -1));
+      return h('div', {}, row, h('details', {}, h('summary', {}, `Viaggi in ${g.name} (${trips.length})`),
+        note('Riconosciuti da date, voli, alloggi e trasporti: controlla nomi e date. Le spese fuori dai viaggi contano nelle categorie di tutti i giorni. Quando aggiorni il gruppo, quelli già sistemati restano come sono.'),
+        ...trips.map((t) => h('div', { class: 'phase-row' }, h('div', {}, h('span', {}, t.name), h('div', { class: 'muted small' }, tripDatesText(t))),
+          h('button', { class: 'btn small', 'aria-label': `Modifica ${t.name}`, onclick: () => tripDialog(g, t) }, 'Modifica'))),
+        h('div', { class: 'btn-row' }, h('button', { class: 'btn small', onclick: () => tripDialog(g, null) }, 'Aggiungi un viaggio'))));
     }),
     open.length ? h('details', {}, h('summary', {}, `Pareggi non trovati sul conto (${open.length})`),
       h('p', { class: 'muted small' }, 'Pagati in contanti o con un importo diverso. Se riconosci il movimento, mettilo in “Trasferimenti interni” per non contarlo come spesa.'),
@@ -982,12 +1003,57 @@ function groupDialog(g) {
   openDialog('Gruppo Splitwise', h('div', { class: 'form' }, h('label', {}, 'Nome', name), h('label', {}, 'Tipo', type)), async () => {
     if (!name.value.trim()) { toast('Scrivi un nome.'); return false; }
     Object.assign(g, { name: name.value.trim(), type: type.value, edited: true, updatedAt: new Date().toISOString() });
+    if (g.type === 'misto' && !g.trips) g.trips = proposeTrips(g);
     await db.setMeta('splitwise', sw); render();
     return true;
   }, async () => {
     if (!confirm(`Togliere “${g.name}” dall'app? Splitwise e Drive non cambiano.`)) return false;
     sw.groups = sw.groups.filter((x) => x !== g);
     await db.setMeta('splitwise', sw); render();
+    return true;
+  });
+}
+
+// Un viaggio: il gruppo intero (source === g) o uno di quelli dentro un gruppo misto. source nullo = viaggio nuovo.
+function tripDialog(g, source) {
+  const whole = source === g;
+  const last = span(g).to;
+  const t = source || { id: uid(), name: '', from: last, to: last, plus: [], minus: [] };
+  const name = h('input', { class: 'input', value: t.name, required: true });
+  const album = h('input', { class: 'input', type: 'url', value: t.album || '', placeholder: 'https://photos.app.goo.gl/…' });
+  const from = h('input', { class: 'input', type: 'date', value: t.from || '', required: true });
+  const to = h('input', { class: 'input', type: 'date', value: t.to || '', required: true });
+  const picked = new Map(); // scelte fatte a mano in questa finestra
+  const box = h('div', { class: 'trip-pick' });
+  const candidates = () => tripCandidates(g, t, from.value, to.value);
+  const isOn = (c) => picked.get(c.key) ?? (t.plus?.includes(c.key) || (c.inside && !t.minus?.includes(c.key)));
+  const draw = () => box.replaceChildren(...(from.value && to.value ? candidates() : []).map((c) => h('label', { class: 'check' },
+    h('input', { type: 'checkbox', checked: isOn(c), onchange: (e) => picked.set(c.key, e.target.checked) }), `${fmtDate(c.row.date)} · ${c.row.desc}, ${euro(c.row.cost, 2)}`)));
+  if (!whole) { from.addEventListener('change', draw); to.addEventListener('change', draw); draw(); }
+  openDialog(source ? 'Viaggio' : 'Nuovo viaggio', h('div', { class: 'form' }, h('label', {}, 'Nome', name),
+    ...(whole ? [] : [h('label', {}, 'Dal', from), h('label', {}, 'Al', to)]),
+    h('label', {}, 'Album di Google Foto', album),
+    note('In Google Foto apri l\'album, Condividi, “Crea link”, e incollalo qui. Chi ha il link può vedere l\'album: nell\'app resta solo sul tuo dispositivo e nel backup.'),
+    whole ? null : h('details', {}, h('summary', {}, 'Spese del viaggio'), h('p', { class: 'muted small' }, 'Spunta anche voli e alloggi prenotati nei mesi prima.'), box)), async () => {
+    const link = album.value.trim() ? albumUrl(album.value) : '';
+    if (!name.value.trim()) { toast('Scrivi un nome.'); return false; }
+    if (link === null) { toast('Incolla un link di Google Foto (photos.app.goo.gl o photos.google.com).'); return false; }
+    if (!whole && !(from.value && to.value && from.value <= to.value)) { toast('Controlla le date.'); return false; }
+    const now = new Date().toISOString();
+    if (!whole) {
+      const all = candidates(), keys = (f) => [...new Set(all.filter(f).map((c) => c.key))];
+      Object.assign(t, { plus: keys((c) => !c.inside && isOn(c)), minus: keys((c) => c.inside && !isOn(c)), from: from.value, to: to.value });
+      if (!source) g.trips = [...(g.trips || []), t];
+    }
+    Object.assign(t, { name: name.value.trim(), album: link });
+    Object.assign(g, { edited: true, updatedAt: now });
+    await db.setMeta('splitwise', state.meta.splitwise); render();
+    return true;
+  }, whole || !source ? null : async () => {
+    if (!confirm(`Togliere “${t.name}”? Le sue spese tornano tra quelle di tutti i giorni.`)) return false;
+    g.trips = g.trips.filter((x) => x !== t);
+    Object.assign(g, { edited: true, updatedAt: new Date().toISOString() });
+    await db.setMeta('splitwise', state.meta.splitwise); render();
     return true;
   });
 }

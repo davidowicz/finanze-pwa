@@ -4,7 +4,7 @@
 // I pareggi (chi restituisce i soldi) non sono spese: il movimento corrispondente sul conto non conta.
 // Così ogni spesa entra una volta sola, con la tua quota.
 import { normText } from './intesa.js';
-import { categoryKind } from './categories.js';
+import { categoryKind, UNCATEGORIZED } from './categories.js';
 
 const DAY = 86400000;
 const r2 = (v) => Math.round(v * 100) / 100;
@@ -31,6 +31,9 @@ function csvRows(text) {
 const HEAD = /^(data|date),(descrizione|description),(categori[ae]|category),(costo|cost),(valuta|currency)$/i;
 export const isSplitwiseCsv = (text) => HEAD.test((text.replace(/^\uFEFF/, '').split(/\r?\n/, 1)[0] || '').split(',').slice(0, 5).map((x) => x.trim()).join(','));
 
+// Un pareggio scritto a mano come spesa: "Saldo", tutto a carico di una persona sola.
+const isBalance = (desc, cost, net) => /^\s*(saldo|pareggio)\b/i.test(desc) && net.some((n) => Math.abs(n) === cost);
+
 /**
  * Export di un gruppo: una riga per spesa, una colonna per persona con il suo saldo in quella spesa.
  * @returns {{members: string[], rows: object[], exportedAt: string|null, currencies: string[]}}
@@ -46,7 +49,7 @@ export function parseSplitwise(text) {
     const net = members.map((_, i) => Number(r[5 + i]) || 0);
     if (!r[3].trim()) { exportedAt = r[0].slice(0, 10); totals[r[4].trim()] = net; continue; } // riga "Bilancio totale"
     const category = r[2].trim();
-    rows.push({ date: r[0].slice(0, 10), desc: r[1].trim(), category, cost: Number(r[3]), currency: r[4].trim(), net, payment: /^(pagamento|payment)$/i.test(category) });
+    rows.push({ date: r[0].slice(0, 10), desc: r[1].trim(), category, cost: Number(r[3]), currency: r[4].trim(), net, payment: /^(pagamento|payment)$/i.test(category) || isBalance(r[1], Number(r[3]), net) });
   }
   if (!rows.length) throw new Error('Il gruppo non ha spese.');
   if (rows.some((r) => !Number.isFinite(r.cost))) throw new Error('Ci sono importi che non riesco a leggere.');
@@ -88,6 +91,88 @@ export function tripDates(g) {
   return best.length ? { from: best[0], to: best.at(-1) } : span(g);
 }
 
+// ---------- Categorie delle spese di viaggio ----------
+// Le icone di Splitwise, raccolte in poche voci. "Generali" (e le categorie che in viaggio non dicono niente,
+// come le bollette) si leggono dalla descrizione.
+export const TRIP_CATEGORIES = [
+  { name: 'Alloggio', icon: '🏨' }, { name: 'Voli', icon: '✈️' }, { name: 'Trasporti', icon: '🚆' }, { name: 'Auto e carburante', icon: '🚗' },
+  { name: 'Ristoranti e bar', icon: '🍽️' }, { name: 'Spesa alimentare', icon: '🛒' }, { name: 'Attività', icon: '🎟️' }, { name: 'Acquisti e regali', icon: '🎁' }, { name: 'Altro', icon: '🧾' },
+];
+const BY_ICON = [
+  ['Voli', /AEREO|PLANE/], ['Alloggio', /HOTEL|AFFITTO|RENT/], ['Auto e carburante', /\bAUTO\b|\bCAR\b|CARBURANTE|\bFUEL\b|PARCHEGGIO|PARKING/],
+  ['Trasporti', /TRENO|TRAIN|TAXI|TRASPORTI|TRANSPORT|BICICLETTA|BICYCLE/], ['Spesa alimentare', /ALIMENTARI|GROCERIES/],
+  ['Ristoranti e bar', /RISTORANTE|DINING|ALCOLICI|LIQUOR|CIBO|FOOD/], ['Attività', /INTRATTENIMENTO|ENTERTAINMENT|CINEMA|MOVIES|SPORT|GIOCHI|GAMES|MUSICA|MUSIC/],
+  ['Acquisti e regali', /REGALI|GIFTS|ABBIGLIAMENTO|CLOTHING|ELETTRONICA|ELECTRONICS/],
+];
+const BY_WORDS = [
+  ['Alloggio', /\b(HOTEL|OSTELLO|HOSTEL|ALLOGGIO|APPARTAMENTO|CAMERA|AIRBNB|BOOKING|TASS[AE]( DI)? SOGGIORNO|BAGAGLI)\b/],
+  ['Voli', /\b(VOL[OI]|FLIGHTS?|RYANAIR|EASYJET|WIZZ)\b/],
+  ['Auto e carburante', /\b(BENZINA|GASOLIO|GPL|METANO|PEDAGGI?O?|AUTOSTRADA|PARCHEGGIO|NOLEGGIO|MACCHINA|CENTAURO|TELEPASS)\b/],
+  ['Trasporti', /\b(TREN[OI]?|REGIONALE|BUS|AUTOBUS|METRO|TRAM|TAXI|UBER|BOLT|NAVETTA|FUNIVIA|SEGGIOVIA|TRAGHETT[OI]|TERRAVISION|ATM|TRENITALIA|ITALO|TRENORD)\b/],
+  ['Ristoranti e bar', /\b(PRANZO|CENA|CENETTA|COLAZIONE|APERITIVO|GELAT[OIS]+|GELATO|SPRITZ|BIRR[AE]|CAFF?E|CAPPUCCIN[IO]|BURGER|HESBURGER|BURRITO|POKE|PIZZ[AE]|PANIN[IO]|GYROS|PITA|TAVERNA|TRATTORIA|RISTORANTE|SIDRERIA|WAFFLE|PASTEIS|STROOPWAFEL|PREZZEL|CORNETT[IO]|SALAD|KEBAB)\b/],
+  ['Spesa alimentare', /\b(SPES[AE]|SPESINA|SUPERMERCATO|ACQUA|ACQUE|LIDL|CARREFOUR|ESSELUNGA|COOP|CONAD)\b/],
+  ['Attività', /\b(TERME|MUSEO|MUSEUM|CASTELLO|CATTEDRALE|CHIESA|TORRE|TOUR|GITA|ESCURSIONE|INGRESSO|OMBRELLON[EI]|LETTIN[OI]|MBRELLONE|LIDO|CROCIERA|CRUISE|ZOO|PARCO|BELVEDERE|CASCATE|AURORA|SPA)\b/],
+  ['Acquisti e regali', /\b(SOUVENIR\w*|REGAL[OI]|MAGNET[EI]|CALAMITA|CARTOLIN[AE]|MONUMENTINO)\b/],
+];
+const pick = (list, text) => list.find(([, re]) => re.test(text))?.[0];
+export const tripCategory = (row) => pick(BY_ICON, normText(row.category)) || pick(BY_WORDS, normText(row.desc)) || 'Altro';
+
+// Categoria dell'app per le spese di tutti i giorni divise in un gruppo misto.
+const DAILY = { Alloggio: 'Viaggi', Voli: 'Viaggi', Attività: 'Svago e sport', 'Acquisti e regali': 'Shopping', Altro: 'Altre spese' };
+function dailyCategory(row) {
+  if (/REGALI|GIFTS/.test(normText(row.category))) return 'Regali';
+  const c = tripCategory(row);
+  return DAILY[c] || c;
+}
+
+// ---------- Più viaggi in un gruppo solo ----------
+// Un gruppo "misto" contiene viaggi e spese di tutti i giorni. Ogni viaggio è un intervallo di date, più le spese
+// aggiunte a mano o prenotate prima (plus) e meno quelle tolte (minus).
+const shift = (d, n) => new Date(Date.parse(d) + n * DAY).toISOString().slice(0, 10);
+export const longDate = (d) => `${Number(d.slice(8))} ${my(d)}`;
+
+/** Viaggi riconosciuti in un gruppo misto: spese ravvicinate con un volo, un alloggio o almeno un trasporto. */
+export function proposeTrips(g) {
+  const blocks = [];
+  for (const row of expenses(g).slice().sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0))) {
+    const cur = blocks.at(-1);
+    if (cur && days(cur.at(-1).date, row.date) <= 3) cur.push(row); else blocks.push([row]);
+  }
+  const trips = [];
+  let booked = [];
+  for (const b of blocks) {
+    const cats = b.map(tripCategory), has = (...c) => cats.some((x) => c.includes(x));
+    const from = b[0].date, to = b.at(-1).date;
+    if (cats.every((c) => ['Voli', 'Alloggio', 'Trasporti', 'Auto e carburante', 'Attività'].includes(c)) && has('Voli', 'Alloggio')) { booked.push(...b); continue; }
+    booked = booked.filter((r) => days(r.date, from) <= 90);
+    const enough = b.length >= 3 && days(from, to) <= 35;
+    if (!enough || !(has('Voli', 'Alloggio') || booked.length || (has('Trasporti', 'Auto e carburante') && has('Ristoranti e bar', 'Attività')))) continue;
+    trips.push({ id: `t-${from}`, name: `Viaggio del ${longDate(from)}`, from, to, plus: booked.map(rowKey), minus: [] });
+    booked = [];
+  }
+  return trips;
+}
+
+const inTrip = (t, row) => t.plus?.includes(rowKey(row)) || (row.date >= t.from && row.date <= t.to && !t.minus?.includes(rowKey(row)));
+export const rowTrip = (g, row) => { const k = rowKey(row), ts = g.trips || []; return ts.find((t) => t.plus?.includes(k)) || ts.find((t) => inTrip(t, row)) || null; };
+
+/** I viaggi di un gruppo: il gruppo intero, o quelli separati dentro un gruppo misto. */
+export function tripsOf(g) {
+  if (g.type === 'viaggio') return [{ id: g.id, name: g.name, album: g.album || '', ...tripDates(g), group: g, source: g }];
+  if (g.type === 'misto') return (g.trips || []).map((t) => ({ id: `${g.id}|${t.id}`, name: t.name, album: t.album || '', from: t.from, to: t.to, group: g, source: t }));
+  return [];
+}
+
+/** Spese che possono appartenere a un viaggio: da 5 mesi prima a 2 settimane dopo, se non sono già in un altro. */
+export function tripCandidates(g, t, from = t.from, to = t.to) {
+  return expenses(g).filter((r) => { const o = rowTrip(g, r); return inTrip(t, r) || (r.date >= shift(from, -150) && r.date <= shift(to, 14) && (!o || o === t)); })
+    .map((row) => ({ row, key: rowKey(row), inside: row.date >= from && row.date <= to, on: rowTrip(g, row) === t }));
+}
+
+// Album condiviso o personale di Google Foto: si accettano solo i suoi indirizzi.
+export const albumUrl = (text) => { try { const u = new URL(text.trim()); return u.protocol === 'https:' && ['photos.app.goo.gl', 'photos.google.com'].includes(u.hostname) ? u.href : null; } catch { return null; } };
+
+const BILLS = /ENERGIA|ELECTRIC|RISCALDAMENTO|HEAT|\bGAS\b|INTERNET|TELEFONO|ACQUA|WATER|RIFIUTI|TRASH|WIFI|ENEL|A2A/;
 // Nome che Splitwise dà a tutti gli export: "export.csv", "export (3).csv".
 export const isGenericName = (fileName) => /^export([ _(-].*)?(\.csv)?$/i.test(fileName.trim());
 
@@ -101,14 +186,16 @@ export function driveName(g, fileName, taken) {
   return [`${base}.csv`, `${base} ${g.exportedAt || ''}.csv`].find((n) => !used.has(n.toLowerCase())) || null;
 }
 
-// Proposta iniziale, correggibile: spese su più di 45 giorni = casa, altrimenti viaggio. Splitwise non scrive
+// Proposta iniziale, correggibile: spese su più di 45 giorni = casa, o misto se dentro ci sono almeno tre viaggi e
+// l'affitto non c'è; altrimenti viaggio. Splitwise non scrive
 // il nome del gruppo nel file: si usa quello del file, se non è un generico "export (3).csv".
 export function describeGroup(g, fileName = '') {
   const { from, to } = span(g);
-  const type = days(from, to) > 45 ? 'casa' : 'viaggio';
+  const bills = expenses(g).filter((r) => BILLS.test(normText(`${r.desc} ${r.category}`))).length;
+  const type = days(from, to) <= 45 ? 'viaggio' : bills < g.rows.length * 0.05 && proposeTrips(g).length >= 3 ? 'misto' : 'casa';
   const base = fileName.replace(/\.csv$/i, '').replace(/\s*\(\d+\)$/, '').replace(/ 20\d\d-\d\d-\d\d$/, '').trim();
   const generic = !base || isGenericName(fileName);
-  return { type, name: !generic ? base : type === 'casa' ? `Casa, ${my(from)} – ${my(to)}` : `Viaggio di ${my(tripDates(g).from)}` };
+  return { type, name: !generic ? base : type !== 'viaggio' ? `${type === 'casa' ? 'Casa' : 'Spese e viaggi'}, ${my(from)} – ${my(to)}` : `Viaggio di ${my(tripDates(g).from)}` };
 }
 
 // Chi sei tu: l'unico nome presente in tutti i gruppi. Null se non è univoco.
@@ -139,13 +226,25 @@ export function share(row, i) {
 export function addGroup(groups, parsed, fileName, id, now) {
   const cur = groups.find((g) => sameGroup(g, parsed));
   const auto = describeGroup(parsed, fileName);
-  if (!cur) { groups.push({ id, ...auto, ...parsed, updatedAt: now }); return 'nuovo'; }
+  if (!cur) { groups.push({ id, ...auto, ...parsed, ...(auto.type === 'misto' ? { trips: proposeTrips(parsed) } : {}), updatedAt: now }); return 'nuovo'; }
   if ((parsed.exportedAt || '') < (cur.exportedAt || '')) return 'invariato';
   const same = JSON.stringify([cur.members, cur.rows]) === JSON.stringify([parsed.members, parsed.rows]);
   const rename = !cur.edited && auto.name !== cur.name && !isGenericName(fileName);
   if (same && !rename) { cur.exportedAt = parsed.exportedAt; return 'invariato'; }
+  if (cur.type === 'misto') addNewTrips(cur, parsed);
   Object.assign(cur, parsed, rename ? { name: auto.name } : {}, { updatedAt: now });
   return 'aggiornato';
+}
+
+// Export aggiornato di un gruppo misto: i viaggi già presenti restano come li hai sistemati, si aggiungono solo
+// quelli successivi all'ultima spesa nota (o si allunga quello che era ancora in corso).
+function addNewTrips(cur, parsed) {
+  const known = span(cur).to;
+  cur.trips = cur.trips || [];
+  for (const t of proposeTrips(parsed).filter((x) => x.to > known)) {
+    const same = cur.trips.find((x) => t.from <= shift(x.to, 3) && t.to >= x.from);
+    if (same) { if (t.to > same.to) same.to = t.to; } else cur.trips.push(t);
+  }
 }
 
 // Unisce i gruppi di un backup: vince la versione modificata per ultima. L'id resta quello di questo dispositivo.
@@ -157,7 +256,7 @@ export function mergeGroups(mine, incoming) {
     const cur = out[i], newer = (g.updatedAt || '') > (cur.updatedAt || '');
     // Un nome scelto da te vale più di uno proposto dall'app, anche se è stato scritto prima.
     const named = !!g.edited === !!cur.edited ? (newer ? g : cur) : g.edited ? g : cur;
-    out[i] = { ...(newer ? g : cur), id: cur.id, name: named.name, type: named.type, edited: named.edited };
+    out[i] = { ...(newer ? g : cur), id: cur.id, name: named.name, type: named.type, edited: named.edited, trips: named.trips || (g.trips || cur.trips), album: named.album || g.album || cur.album };
   }
   return out;
 }
@@ -204,6 +303,8 @@ export function reconcile(txs, groups, me) {
   const active = groups.map((g) => ({ g, i: g.members.indexOf(me) })).filter(({ g, i }) => i >= 0 && g.type !== 'ignora');
   const each = (fn) => active.forEach(({ g, i }) => g.rows.forEach((row) => { if (row.currency === 'EUR' && row.net[i]) fn(g, row, share(row, i), row.net[i]); }));
 
+  const trips = new Map(active.map(({ g }) => [g, tripsOf(g)]));
+
   const settle = [];
   each((g, row, _s, net) => { if (row.payment && covered.has(row.date.slice(0, 7))) settle.push({ group: g, row, net }); });
   const left = settle.filter(({ group, row, net }) => {
@@ -223,15 +324,20 @@ export function reconcile(txs, groups, me) {
     const spent = (x) => categoryKind(x.category, x.amount) === 'spesa' && x.category !== 'Rimborsi tra noi';
     let t = inBank && s.paid > 0 ? find(-s.paid, row.date, 7, 10, spent) : null;
     let date = row.date;
+    // Voli e alloggi si pagano mesi prima, ma su Splitwise spesso si scrivono durante il viaggio.
+    let early = false;
+    if (!t && inBank && s.paid >= 40 && g.type !== 'casa' && ['Voli', 'Alloggio'].includes(tripCategory(row))) { t = find(-s.paid, row.date, 150, 10, spent); early = !!t; }
     // La caparra persa si scrive alla fine, ma i soldi sono usciti all'inizio: la rettifica va sul mese del deposito.
     if (!t && s.paid > 0 && g.type === 'casa' && DEPOSIT.test(normText(row.desc))) {
       t = txs.find((x) => !links.has(x.id) && x.amount <= -s.paid && x.date <= row.date && DEPOSIT.test(normText(`${x.op} ${x.details}`)));
       if (t) date = t.date;
     }
-    const category = t?.categorySource === 'manual' ? t.category : g.type === 'viaggio' ? 'Viaggi' : homeCategory(row);
+    const trip = trips.get(g).find((x) => x.source === (g.type === 'viaggio' ? g : rowTrip(g, row))) || null;
+    const known = t && t.category !== UNCATEGORIZED && t.category; // nei gruppi misti la categoria del conto è più precisa
+    const category = t?.categorySource === 'manual' ? t.category : trip ? 'Viaggi' : g.type === 'misto' ? known || dailyCategory(row) : homeCategory(row);
     if (t) links.set(t.id, { role: 'spesa', group: g, row, category });
-    items.push({ group: g, row, date, category, inBank, tx: t || null, rest: t ? r2(-t.amount - s.paid) : 0, ...s });
-    if (inBank) adjust.push({ id: `sw|${g.id}|${items.length}`, virtual: true, date, amount: net, op: row.desc, details: g.name, category, categorySource: 'splitwise' });
+    items.push({ group: g, trip, row, date, category, inBank, tx: t || null, rest: t ? r2(-t.amount - s.paid) : 0, ...s });
+    if (inBank) adjust.push({ id: `sw|${g.id}|${items.length}`, virtual: true, date: early ? t.date : date, amount: net, op: row.desc, details: g.name, category, categorySource: 'splitwise' });
   });
   const out = txs.map((t) => {
     const l = links.get(t.id);
@@ -239,10 +345,9 @@ export function reconcile(txs, groups, me) {
     if (l.role === 'spesa') return t.category === l.category ? t : { ...t, category: l.category };
     return t.categorySource === 'manual' && t.category !== 'Rimborsi tra noi' ? t : { ...t, category: 'Trasferimenti interni' };
   });
-  return { txs: [...out, ...adjust], links, items, open };
+  return { txs: [...out, ...adjust], links, items, open, trips: [...trips.values()].flat() };
 }
 
-const BILLS = /ENERGIA|ELECTRIC|RISCALDAMENTO|HEAT|\bGAS\b|INTERNET|TELEFONO|ACQUA|WATER|RIFIUTI|TRASH|WIFI|ENEL|A2A/;
 export const HOUSE_LINES = ['Affitto, condominio e Tari', 'Bollette, internet e telefono', 'Arredo e altro per la casa'];
 const lineOf = (category, row) => (category === 'Affitto' ? HOUSE_LINES[0] : !row || BILLS.test(normText(`${row.desc} ${row.category}`)) ? HOUSE_LINES[1] : HOUSE_LINES[2]);
 
@@ -258,28 +363,31 @@ export function houseAndTrips(rec, from, to) {
   const months = new Set();
   let food = 0;
   const trips = new Map();
-  const tripOf = (g) => { if (!trips.has(g.id)) trips.set(g.id, { group: g, ...tripDates(g), split: 0, own: 0, cost: 0 }); return trips.get(g.id); };
+  const tripOf = (g) => { if (!trips.has(g.id)) trips.set(g.id, { ...g, split: 0, own: 0, cost: 0, cats: new Map() }); return trips.get(g.id); };
+  const addCat = (t, name, v) => t.cats.set(name, (t.cats.get(name) || 0) + v);
+  let other = 0;
+  const otherMonths = new Map();
+  const addOther = (d, v) => { other += v; otherMonths.set(d.slice(0, 7), (otherMonths.get(d.slice(0, 7)) || 0) + v); };
   const isHome = (c) => c === 'Affitto' || c === 'Casa e utenze';
   for (const x of items) {
-    if (x.group.type === 'viaggio') { const t = tripOf(x.group); t.split += x.quota; t.own += x.rest; t.cost += x.row.cost; continue; }
+    if (x.trip) { const t = tripOf(x.trip); t.split += x.quota; t.own += x.rest; t.cost += x.row.cost; addCat(t, tripCategory(x.row), x.quota + x.rest); continue; }
+    if (x.category === 'Viaggi') { addOther(x.date, x.quota + x.rest); continue; }
     if (isHome(x.category)) { const l = lines.get(lineOf(x.category, x.row)); l.split += x.quota; l.own += x.rest; months.add(x.date.slice(0, 7)); }
     else if (x.category === 'Spesa alimentare' && !x.inBank) food += x.quota;
   }
-  const groups = [...new Set(rec.items.map((x) => x.group))].filter((g) => g.type === 'viaggio').map((g) => ({ g, d: tripDates(g) }));
-  let other = 0;
-  const otherMonths = new Map();
   for (const t of bank) {
     if (isHome(t.category)) { lines.get(lineOf(t.category)).own -= t.amount; months.add(t.date.slice(0, 7)); }
     if (t.category === 'Viaggi') {
       const d = purchaseDate(t);
-      const hit = groups.find((x) => days(x.d.from, d) >= -1 && days(x.d.to, d) <= 1);
-      if (hit) tripOf(hit.g).own -= t.amount;
-      else { other -= t.amount; otherMonths.set(d.slice(0, 7), (otherMonths.get(d.slice(0, 7)) || 0) - t.amount); }
+      const hit = (rec.trips || []).find((x) => days(x.from, d) >= -1 && days(x.to, d) <= 1);
+      if (hit) { const trip = tripOf(hit); trip.own -= t.amount; addCat(trip, tripCategory({ category: '', desc: `${t.op} ${t.details}` }), -t.amount); }
+      else addOther(d, -t.amount);
     }
   }
   for (const t of rec.txs) if (t.category === 'Spesa alimentare' && inRange(t.date)) food -= t.amount;
   const house = [...lines.values()].map((l) => ({ ...l, total: l.split + l.own }));
-  const list = [...trips.values()].map((t) => ({ ...t, total: t.split + t.own })).sort((a, b) => (a.from < b.from ? 1 : -1));
+  const cats = (t) => TRIP_CATEGORIES.map((c) => ({ ...c, value: t.cats.get(c.name) || 0 })).filter((c) => Math.abs(c.value) > 0.005).sort((a, b) => b.value - a.value);
+  const list = [...trips.values()].map((t) => ({ ...t, cats: cats(t), total: t.split + t.own })).sort((a, b) => (a.from < b.from ? 1 : -1));
   return {
     house: { lines: house, total: house.reduce((a, l) => a + l.total, 0), months: months.size, food },
     trips: { list, other, otherMonths: [...otherMonths].sort((a, b) => (a[0] < b[0] ? 1 : -1)), total: list.reduce((a, t) => a + t.total, 0) + other },
