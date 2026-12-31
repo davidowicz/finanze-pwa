@@ -6,6 +6,7 @@
 // con le righe successive della descrizione rientrate sotto "Descrizione".
 // Ogni estratto ha saldo iniziale e finale: il parser li legge e verifica che la somma dei movimenti torni.
 import { assignIds } from './intesa.js';
+import { isPayslip } from './payslip.js';
 
 const DATE = /^\d{2}\.\d{2}\.\d{4}$/;
 const toIso = (d) => { const [dd, mm, yy] = d.split('.'); return `${yy}-${mm}-${dd}`; };
@@ -68,7 +69,7 @@ export async function pdfLines(doc, maxPages = Infinity) {
   return out;
 }
 
-// Riconosce il tipo di documento Intesa dalla prima pagina.
+// Riconosce il tipo di documento (Intesa o busta paga) dalle prime pagine.
 export async function detectPdfType(doc) {
   const text = (await pdfLines(doc, 2)).map((l) => l.text).join('\n');
   if (/Dettaglio movimenti del conto corrente|ESTRATTO CONTO N\./.test(text)) return 'estratto-conto';
@@ -80,6 +81,7 @@ export async function detectPdfType(doc) {
   if (/presa in carico della Disposizione di investimento/i.test(text)) return 'disposizione-investimento';
   if (/State Street Bank|Eurizon Capital SGR|Gentile Sottoscrittore/.test(text)) return 'conferma-fondi';
   if (/Indice dei Fondi|IN QUESTO NUMERO/.test(text)) return 'newsletter';
+  if (isPayslip(text)) return 'busta-paga';
   return 'altro';
 }
 

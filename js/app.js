@@ -1,8 +1,9 @@
 import * as db from './db.js';
 import { parseIntesaWorkbook, suggestKeyword, normText } from './intesa.js';
-import { parseIntesaPdf, openPdf, detectPdfType, INVEST_DOC_LABELS } from './intesa-pdf.js';
+import { parseIntesaPdf, openPdf, pdfLines, detectPdfType, INVEST_DOC_LABELS } from './intesa-pdf.js';
 import { parseRendicontoTitoli, portfolioStats } from './portfolio.js';
 import { driveTarget, finalName } from './docnames.js';
+import { payslipPeriod, payslipTarget, isArchivedPayslip, monthName, validMonth, PAYSLIP_KINDS } from './payslip.js';
 import { md5 } from './md5.js';
 import './expected.js'; // definisce globalThis.FinanzeExpected (condiviso col service worker)
 const expectedDocs = () => globalThis.FinanzeExpected.expectedDocs(state.meta);
@@ -647,8 +648,8 @@ function renderImport(main) {
 
   main.append(
     h('section', { class: 'card' },
-      h('h2', {}, 'PDF di Intesa'),
-      note('Scegli uno o più estratti conto e rendiconti titoli, anche tutti insieme: la PWA riconosce il tipo di documento e salta quelli già importati. Ogni estratto viene controllato con il saldo iniziale e finale, ogni rendiconto con il suo controvalore totale. Le conferme dei PAC e gli altri documenti degli investimenti vengono riconosciuti e saltati: i loro dati sono già nei rendiconti.'),
+      h('h2', {}, 'Documenti PDF'),
+      note('Scegli uno o più estratti conto e rendiconti titoli, anche tutti insieme: la PWA riconosce il tipo di documento e salta quelli già importati. Ogni estratto viene controllato con il saldo iniziale e finale, ogni rendiconto con il suo controvalore totale. Le conferme dei PAC e gli altri documenti degli investimenti vengono riconosciuti e saltati: i loro dati sono già nei rendiconti. Le buste paga vengono riconosciute e archiviate su Drive per mese, senza cambiare i numeri delle altre schede.'),
       h('button', { class: 'btn primary', onclick: () => filePdf.click() }, 'Importa PDF'), filePdf,
       h('div', { id: 'import-report' })),
     expectedCard() || '', // append(null) scriverebbe "null" nella pagina
@@ -776,19 +777,49 @@ function isinNames() {
 function uploadBox(uploads) {
   const cfg = state.meta.drive;
   const ready = cfg.clientId && drive.folderIdFrom(cfg.folder);
+  const list = h('ul', { class: 'small' });
+  const btn = ready ? h('button', { class: 'btn primary', onclick: () => {
+    const missing = uploads.find((u) => !u.skip && u.payslip && !validMonth(u.payslip.month));
+    if (missing) { toast(`Indica il mese di ${missing.source}.`); checks.open = true; return; }
+    btn.disabled = true; uploadPending();
+  } }) : null;
+  const refresh = () => {
+    const active = uploads.filter((u) => !u.skip);
+    list.replaceChildren(...active.map((u) => h('li', {}, `${u.folder.join(' / ')} / ${finalName(u)}`)));
+    if (btn) { btn.textContent = `Salva su Drive (${active.length})`; btn.disabled = !active.length; }
+  };
+  const slips = uploads.filter((u) => u.payslip);
+  const checks = h('details', { open: slips.some((u) => !u.payslip.sure) },
+    h('summary', {}, 'Mese delle buste paga'), ...slips.map((u) => payslipFields(u, refresh)));
+  refresh();
   return h('div', { class: 'subform', id: 'upload-box' },
     h('p', {}, ready
-      ? `Vuoi archiviare ${uploads.length === 1 ? 'questo PDF' : `questi ${uploads.length} PDF`} nella cartella Drive, già divisi per tipo e rinominati? Quelli già presenti vengono saltati.`
+      ? `Vuoi archiviare ${uploads.length === 1 ? 'questo PDF' : 'questi PDF'} nella cartella Drive, già divisi per tipo e rinominati? Quelli già presenti vengono saltati.`
       : `Configura la cartella Google Drive (qui sotto) per archiviare in automatico i PDF nelle cartelle giuste.`),
     h('details', {}, h('summary', {}, 'Dove finiscono'),
-      h('ul', { class: 'small' }, ...uploads.map((u) => h('li', {}, `${u.folder.join(' / ')} / ${finalName(u)}`)))),
-    ready ? h('button', { class: 'btn primary', onclick: (e) => { e.target.disabled = true; uploadPending(); } }, `Salva su Drive (${uploads.length})`) : null,
+      list),
+    slips.length ? checks : null,
+    btn,
     h('div', { id: 'upload-report' }));
+}
+
+// Mese e tipo di una busta paga, correggibili prima di archiviarla. Per i PDF non riconosciuti
+// (scansioni, file con password) prima si conferma che è una busta paga.
+function payslipFields(u, refresh) {
+  const update = () => { Object.assign(u, payslipTarget(u.payslip)); refresh(); };
+  const month = h('input', { class: 'input', type: 'month', value: u.payslip.month || '', placeholder: 'AAAA-MM', onchange: () => { u.payslip.month = validMonth(month.value) ? month.value : null; update(); } });
+  const kind = h('select', { class: 'select', onchange: () => { u.payslip.kind = kind.value; update(); } },
+    ...Object.entries(PAYSLIP_KINDS).map(([k, label]) => h('option', { value: k, selected: k === u.payslip.kind }, label)));
+  const fields = h('div', { class: 'form' }, h('label', {}, 'Mese', month), h('label', {}, 'Tipo', kind));
+  fields.hidden = !!u.skip;
+  const check = u.manual ? h('input', { type: 'checkbox', onchange: () => { u.skip = !check.checked; fields.hidden = u.skip; refresh(); } }) : null;
+  return h('div', { class: 'payslip' }, h('p', { class: 'small' }, u.source),
+    check ? h('div', { class: 'form' }, h('label', { class: 'check' }, check, 'È una busta paga: archiviala')) : null, fields);
 }
 
 async function uploadPending() {
   const cfg = state.meta.drive;
-  const list = state.pendingUploads || [];
+  const list = (state.pendingUploads || []).filter((u) => !u.skip);
   const out = $('#upload-report');
   const rootId = drive.folderIdFrom(cfg.folder);
   if (!list.length || !rootId) return;
@@ -912,11 +943,15 @@ async function importPdfs(files, { fromDrive = false } = {}) {
   // PDF scelti dal telefono o dal PC, da salvare su Drive nella cartella giusta. Il nome si decide alla fine,
   // quando i rendiconti titoli dello stesso import hanno già dato un nome ai fondi.
   const toArchive = [];
+  const unknown = []; // PDF non riconosciuti o protetti da password: si possono archiviare a mano come busta paga
+  let payslips = 0;
   const queue = async (f, bytes, doc, type, parsed) => { if (!fromDrive && bytes) toArchive.push({ f, bytes, doc, type, parsed }); };
   for (const f of files.sort((a, b) => a.name.localeCompare(b.name))) {
+    let bytes = null;
     try {
+      if (fromDrive && isArchivedPayslip(f.name)) { payslips++; continue; }
       const raw = f.data || new Uint8Array(await f.arrayBuffer());
-      const bytes = fromDrive ? null : raw.slice(); // pdf.js si prende il buffer: ne teniamo una copia per Drive
+      bytes = fromDrive ? null : raw.slice(); // pdf.js si prende il buffer: ne teniamo una copia per Drive
       const doc = await openPdf(raw, lib);
       const type = await detectPdfType(doc);
       if (type === 'rendiconto-titoli') {
@@ -931,7 +966,18 @@ async function importPdfs(files, { fromDrive = false } = {}) {
         continue;
       }
       if (INVEST_DOC_LABELS[type]) { skipped[INVEST_DOC_LABELS[type]] = (skipped[INVEST_DOC_LABELS[type]] || 0) + 1; await queue(f, bytes, doc, type, null); continue; }
-      if (type !== 'estratto-conto') { rows.push({ file: f.name, label: '', key: '9998', text: 'non è un estratto conto né un rendiconto titoli Intesa: saltato', bad: true }); continue; }
+      if (type === 'busta-paga') {
+        const p = payslipPeriod((await pdfLines(doc, 2)).map((l) => l.text));
+        payslips++;
+        await queue(f, bytes, doc, type, p);
+        if (!fromDrive) rows.push({ file: f.name, label: '', key: p.month || '9997', text: p.month ? `busta paga di ${monthName(p.month)}${p.kind !== 'mensile' ? ` (${p.kind})` : ''}${p.sure ? '' : ', mese da confermare'}` : 'busta paga, mese da indicare' });
+        continue;
+      }
+      if (type !== 'estratto-conto') {
+        if (bytes) unknown.push({ name: f.name, bytes });
+        rows.push({ file: f.name, label: '', key: '9998', text: 'non riconosciuto: non è un estratto conto, un rendiconto titoli o una busta paga leggibile', bad: true });
+        continue;
+      }
       const r = await parseIntesaPdf(doc, lib);
       const label = `${fmtDate(r.startDate)} – ${fmtDate(r.endDate)}`;
       if (!r.balanced) {
@@ -945,7 +991,9 @@ async function importPdfs(files, { fromDrive = false } = {}) {
       rows.push({ file: f.name, label, key: r.endDate, text: fresh.length ? `${fresh.length} nuovi${crossDup ? `, ${crossDup} già arrivati dall'Excel` : ''}` : 'già importato' });
       state.meta.imports.push({ at: new Date().toISOString(), file: f.name, added: fresh.length, duplicates: dup + crossDup });
     } catch (err) {
-      rows.push({ file: f.name, label: '', key: '9999', text: `non letto: ${err.message || err}`, bad: true });
+      const locked = err?.name === 'PasswordException';
+      if (locked && bytes) unknown.push({ name: f.name, bytes });
+      rows.push({ file: f.name, label: '', key: '9999', text: locked ? 'protetto da password, non posso leggerlo' : `non letto: ${err.message || err}`, bad: true });
     }
   }
   rows.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
@@ -954,17 +1002,22 @@ async function importPdfs(files, { fromDrive = false } = {}) {
   const names = isinNames();
   const uploads = [];
   for (const a of toArchive) {
-    try { uploads.push({ ...(await driveTarget(a.doc, a.type, a.parsed, names, a.f.name)), bytes: a.bytes, md5: md5(a.bytes), source: a.f.name }); } catch { /* senza nome non si archivia */ }
+    try { uploads.push({ ...(await driveTarget(a.doc, a.type, a.parsed, names, a.f.name)), bytes: a.bytes, md5: md5(a.bytes), source: a.f.name, payslip: a.type === 'busta-paga' ? { ...a.parsed } : null }); } catch { /* senza nome non si archivia */ }
   }
+  for (const x of unknown) {
+    const payslip = { month: null, kind: 'mensile', sure: false };
+    uploads.push({ ...payslipTarget(payslip), bytes: x.bytes, md5: md5(x.bytes), source: x.name, payslip, manual: true, skip: true });
+  }
+  if (payslips && fromDrive) rows.push({ label: '', text: `${payslips} ${payslips === 1 ? 'busta paga' : 'buste paga'} già in archivio` });
   state.pendingUploads = uploads;
   await db.setMeta('statements', state.meta.statements);
   await db.setMeta('imports', state.meta.imports);
   if (portfolioCount) await db.setMeta('portfolio', state.meta.portfolio);
   render();
   const gaps = statementsSummary().gaps;
-  if (!$('#import-report')) { toast(`${added} movimenti nuovi da ${files.length} PDF${portfolioCount ? `, ${portfolioCount} rendiconti titoli` : ''}.`); return; }
+  if (!$('#import-report')) { toast(`${added} movimenti nuovi da ${files.length} PDF${portfolioCount ? `, ${portfolioCount} rendiconti titoli` : ''}${payslips ? `, ${payslips} ${payslips === 1 ? 'busta paga' : 'buste paga'}` : ''}.`); return; }
   $('#import-report').replaceChildren(h('div', { class: `report ${rows.some((r) => r.bad) ? 'error' : ''}` },
-    h('strong', {}, `${added} movimenti nuovi da ${files.length} file${portfolioCount ? `, ${portfolioCount} rendiconti titoli` : ''}`),
+    h('strong', {}, `${added} movimenti nuovi da ${files.length} file${portfolioCount ? `, ${portfolioCount} rendiconti titoli` : ''}${payslips ? `, ${payslips} ${payslips === 1 ? 'busta paga' : 'buste paga'}` : ''}`),
     h('ul', {}, ...rows.map((r) => h('li', { class: r.bad ? 'warn' : '' }, r.label || r.file ? `${r.label || r.file}: ${r.text}` : r.text))),
     gaps.length ? h('p', { class: 'warn small' }, (gaps.length === 1 ? 'Manca un estratto conto' : `Mancano ${gaps.length} estratti conto`) + ': vedi "Dati presenti".') : null,
     uncat ? h('button', { class: 'btn primary', onclick: () => { state.filter = { q: '', category: '', only: 'uncat' }; go('list'); } }, `Categorizza ${uncat} movimenti`) : null,
