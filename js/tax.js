@@ -19,13 +19,14 @@ const progressive = (x, brackets) => {
 };
 
 // Anno intero di lavoro dipendente a tempo indeterminato, senza altri redditi né carichi di famiglia.
-export function employeeTax(taxable, year) {
+// assimilated: tirocini e borse tassate (art. 50 TUIR), senza la somma e l'ulteriore detrazione della L. 207/2024.
+export function employeeTax(taxable, year, assimilated = false) {
   const gross = progressive(taxable, TAX[year].brackets);
   let credit = taxable <= 15000 ? 1955 : taxable <= 28000 ? 1910 + 1190 * (28000 - taxable) / 13000 : taxable <= 50000 ? 1910 * (50000 - taxable) / 22000 : 0;
   if (taxable > 25000 && taxable <= 35000) credit += 65;
-  if (taxable > 20000) credit += taxable <= 32000 ? 1000 : Math.max(0, 1000 * (40000 - taxable) / 8000);
+  if (taxable > 20000 && !assimilated) credit += taxable <= 32000 ? 1000 : Math.max(0, 1000 * (40000 - taxable) / 8000);
   let bonus = 0; // somme esentasse, aggiunte al netto
-  if (taxable <= 20000) bonus += taxable * (taxable <= 8500 ? 0.071 : taxable <= 15000 ? 0.053 : 0.048);
+  if (taxable <= 20000 && !assimilated) bonus += taxable * (taxable <= 8500 ? 0.071 : taxable <= 15000 ? 0.053 : 0.048);
   if (taxable <= 15000 && gross > credit - 75) bonus += 1200;
   return { gross, credit: Math.min(credit, gross), due: Math.max(0, gross - credit), bonus };
 }

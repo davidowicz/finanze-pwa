@@ -3,7 +3,7 @@ import { parseIntesaWorkbook, suggestKeyword, normText } from './intesa.js';
 import { parseIntesaPdf, openPdf, pdfLines, detectPdfType, INVEST_DOC_LABELS } from './intesa-pdf.js';
 import { parseRendicontoTitoli, portfolioStats } from './portfolio.js';
 import { driveTarget, finalName } from './docnames.js';
-import { payslipPeriod, payslipTarget, isArchivedPayslip, periodFromName, payslipAmounts, payslipEmployer, matchesEmployer, payslipKey, payslipRows, READER, monthName, validMonth, PAYSLIP_KINDS } from './payslip.js';
+import { payslipPeriod, payslipTarget, isArchivedPayslip, periodFromName, payslipAmounts, payslipEmployer, employerFolder, matchesEmployer, payslipKey, payslipRows, sameSlipEmployer, certificateYear, READER, monthName, validMonth, PAYSLIP_KINDS } from './payslip.js';
 import { MANAGED, stamp, maybeMisplaced, sortPlan } from './sorting.js';
 import { compareJobs, REGIMES, LOCAL_TAX } from './compare.js';
 import { md5 } from './md5.js';
@@ -274,6 +274,8 @@ function payslipCard(from, to) {
   const tot = (k) => rows.reduce((a, p) => a + p[k], 0);
   const gross = tot('gross'), share = (v) => pct(gross ? v / gross : null);
   const status = (p) => (p.status === 'ok' ? fmtDate(p.tx.date) : p.status === 'atteso' ? 'non ancora importato' : 'non trovato');
+  // Con più datori nel periodo due buste paga possono avere lo stesso mese: si scrive anche di chi sono.
+  const many = new Set(rows.map((p) => employerFolder(p.employer))).size > 1;
   const cols = [['gross', 'Lordo'], ['inps', 'Contributi'], ['tax', 'Tasse'], ['pension', 'Fon.Te.'], ['other', 'Altro'], ['net', 'Netto']];
   return h('section', { class: 'card', id: 'payslips' }, h('h2', {}, 'Dal lordo al netto'),
     note('Dalle buste paga del periodo. “Fon.Te.” è solo la quota trattenuta a te; “Altro” sono fondo sanitario, iscrizioni e arrotondamenti. L\'ultima colonna è il giorno in cui lo stesso importo è arrivato sul conto.', 'Come si legge'),
@@ -284,7 +286,7 @@ function payslipCard(from, to) {
       statTile('Contributi INPS', euro(tot('inps')), `${share(tot('inps'))} del lordo`)),
     h('div', { class: 'table-wrap' }, h('table', { class: 'table sticky-col' },
       h('thead', {}, h('tr', {}, h('th', {}, 'Mese'), ...cols.map(([, l]) => h('th', { class: 'num' }, l)), h('th', { class: 'num' }, 'Sul conto'))),
-      h('tbody', {}, ...rows.slice().reverse().map((p) => h('tr', {}, h('td', {}, slipLabel(p)),
+      h('tbody', {}, ...rows.slice().reverse().map((p) => h('tr', {}, h('td', {}, slipLabel(p), many ? h('div', { class: 'muted small' }, employerFolder(p.employer)) : null),
         ...cols.map(([k]) => h('td', { class: 'num' }, euro(p[k], 2))), h('td', { class: `num ${p.status === 'manca' ? 'warn' : ''}` }, status(p))))),
       h('tfoot', {}, h('tr', {}, h('td', {}, 'Totale'), ...cols.map(([k]) => h('td', { class: 'num' }, euro(tot(k), 2))), h('td', {}))))));
 }
@@ -990,9 +992,9 @@ async function archiveItems(list, tokenValue, onProgress = () => {}) {
     const f = u.file;
     try {
       // Se per quel datore c'è già una cartella fatta a mano (anche abbreviata) si usa quella.
-      if (u.payslip?.employer && u.folder.length === 2 && !(f && !u.plan.move)) {
+      if (u.employer && u.folder.length === 2 && !(f && !u.plan.move)) {
         subs = subs || (await drive.listFolders(await drive.ensureFolder(rootId, [u.folder[0]], tokenValue, cache), tokenValue)).map((x) => x.name);
-        const own = subs.find((s) => s.toLowerCase() === u.folder[1]) || subs.find((s) => !s.startsWith('_') && matchesEmployer(s, u.payslip.employer));
+        const own = subs.find((s) => s.toLowerCase() === u.folder[1]) || subs.find((s) => !s.startsWith('_') && matchesEmployer(s, u.employer));
         if (own) u.folder = [u.folder[0], own];
       }
       const folderId = f && !u.plan.move ? f.parentId : await drive.ensureFolder(rootId, u.folder, tokenValue, cache);
@@ -1013,7 +1015,7 @@ async function archiveItems(list, tokenValue, onProgress = () => {}) {
       cfg.files[res.id] = res.md5Checksum || res.modifiedTime; // la prossima sincronizzazione non lo reimporta
       const dest = f && !u.plan.move ? f.path : u.folder;
       out.lines.push(f ? `${where(f)} → ${[...dest, name].join(' / ')}` : [...dest, name].join(' / '));
-      if (u.payslip) { storePayslip(u.payslip); await db.setMeta('payslips', state.meta.payslips); cfg.slips = { ...cfg.slips, [res.id]: `${res.md5Checksum || res.modifiedTime}|${READER}` }; }
+      if (u.payslip) { if (!u.payslip.copy) storePayslip(u.payslip); await db.setMeta('payslips', state.meta.payslips); cfg.slips = { ...cfg.slips, [res.id]: `${res.md5Checksum || res.modifiedTime}|${READER}` }; }
       out.done++;
     } catch (err) {
       if (!f || !drive.hasValidToken()) throw err;
@@ -1139,6 +1141,7 @@ async function importPdfs(files, { fromDrive = false, sorting = false } = {}) {
   const toArchive = [];
   const unknown = []; // PDF non riconosciuti o protetti da password: si possono archiviare a mano come busta paga
   let payslips = 0;
+  const nameless = []; // buste paga senza il nome del datore, da abbinare quando le altre sono lette
   const left = []; // PDF su Drive non riconosciuti: restano dove sono
   const inPayslips = (f) => sorting && f._file.path[0] === 'buste paga';
   const byHand = { month: null, kind: 'mensile', sure: false };
@@ -1169,13 +1172,20 @@ async function importPdfs(files, { fromDrive = false, sorting = false } = {}) {
         const amounts = payslipAmounts(lines);
         p.employer = payslipEmployer(lines); p.file = f.name;
         if (amounts?.balanced) { const { balanced, ...a } = amounts; Object.assign(p, a); }
-        if (p.sure) storePayslip(p);
+        if (p.sure && p.employer) storePayslip(p);
+        else if (p.sure) nameless.push(p);
         f._slip = true;
         payslips++;
         await queue(f, bytes, doc, type, p);
         if (!fromDrive) rows.push({ file: f.name, label: '', key: p.month || '9997', text: p.month ? `busta paga di ${monthName(p.month)}${p.kind !== 'mensile' ? ` (${p.kind})` : ''}${p.sure ? '' : ', mese da confermare'}${p.gross != null ? `: lordo ${euro(p.gross, 2)}, netto ${euro(p.net, 2)}` : ''}` : 'busta paga, mese da indicare' });
         if (amounts && !amounts.balanced) rows.push({ file: f.name, label: '', key: p.month || '9997', text: 'i totali della busta paga non tornano: importi non salvati. Mandala a Claude per controllare il formato.', bad: true });
         continue;
+      }
+      if (type === 'certificazione-unica') {
+        const lines = await pdfLines(doc, 1);
+        const cu = { year: certificateYear(lines.map((l) => l.text).join('\n')), employer: payslipEmployer(lines) };
+        rows.push({ file: f.name, label: '', key: '9995', text: `certificazione unica sui redditi ${cu.year}, solo da archiviare` });
+        await queue(f, bytes, doc, type, cu); continue;
       }
       if (type === 'adesione-fondo-pensione') { rows.push({ file: f.name, label: '', key: '9996', text: 'adesione al fondo pensione, solo da archiviare' }); await queue(f, bytes, doc, type, null); continue; }
       if (type !== 'estratto-conto') {
@@ -1210,11 +1220,17 @@ async function importPdfs(files, { fromDrive = false, sorting = false } = {}) {
   const nSkipped = Object.values(skipped).reduce((a, n) => a + n, 0);
   if (nSkipped) rows.push({ label: '', text: `${nSkipped} altri documenti degli investimenti riconosciuti (${Object.entries(skipped).map(([k, n]) => `${n} ${k}`).join(', ')}): i numeri sono già nei rendiconti titoli, li puoi comunque archiviare su Drive` });
   const names = isinNames();
+  for (const p of nameless) {
+    p.employer = sameSlipEmployer(p, state.meta.payslips);
+    p.copy = !!p.employer; // i suoi importi ci sono già
+    if (!p.copy) storePayslip(p);
+  }
+  toArchive.sort((a, b) => !!a.parsed?.copy - !!b.parsed?.copy); // il nome senza "(2)" va alla versione completa
   const uploads = [], auto = [];
   for (const f of left) state.meta.drive.sorted[f._file.id] = stamp(f._file);
   for (const a of toArchive) {
     try {
-      const u = { ...(await driveTarget(a.doc, a.type, a.parsed, names, a.f.name)), source: a.f.name, payslip: a.type === 'busta-paga' ? { ...a.parsed } : null };
+      const u = { ...(await driveTarget(a.doc, a.type, a.parsed, names, a.f.name)), source: a.f.name, employer: a.parsed?.employer, payslip: a.type === 'busta-paga' ? { ...a.parsed } : null, certificate: a.type === 'certificazione-unica' ? a.parsed : null };
       if (!sorting) { uploads.push({ ...u, bytes: a.bytes, md5: md5(a.bytes) }); continue; }
       const file = a.f._file;
       const plan = sortPlan(file, u);

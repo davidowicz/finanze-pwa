@@ -7,7 +7,7 @@ const MONTH_RE = MONTHS.join('|');
 const p2 = (n) => String(n).padStart(2, '0');
 
 const TITLE = /busta\s+paga|cedolino|libro\s+unico\s+del\s+lavoro|prospetto\s+(?:di\s+)?paga|prospetto\s+(?:della\s+)?retribuzione/i;
-const NET = /netto\s+(?:a\s+pagare|da\s+pagare|in\s+busta|busta|del\s+mese|mese|corrisposto|spettante)|totale\s+netto|netto\s*€/i;
+const NET = /netto\s+(?:a\s+pagare|da\s+pagare|in\s+busta|busta|del\s+mese|mese|corrisposto|spettante)|importo\s+da\s+pagare|totale\s+netto|netto\s*€/i;
 const SIGNALS = [
   /\bT\.?F\.?R\b/i, /\bI\.?R\.?P\.?E\.?F\b/i, /\bI\.?N\.?P\.?S\b|contribut[oi]/i, /imponibile/i,
   /\bferie\b|\bpermessi\b|\bROL\b/i, /competenze/i, /trattenute|ritenute/i, /\blivello\b|\bqualifica\b|inquadramento/i, /retribuzion/i,
@@ -16,9 +16,20 @@ const SIGNALS = [
 // Nei cedolini Zucchetti gli spazi dei titoli in maiuscolo escono come "s" minuscole: "NETTOsDELsMESE".
 export const cleanCaps = (s) => s.replace(/(?<=[A-Z'])s(?=[A-Z])/g, ' ');
 
+// Certificazione Unica (ex CUD): riassume un anno di un datore. Si archivia accanto alle sue buste paga, con l'anno
+// dei redditi nel nome (arriva a marzo dell'anno dopo). Restituisce l'anno, 'senza anno' o null se non è una CU.
+export function certificateYear(text) {
+  if (!/certificazione\s+unica\s*20\d\d|certificazione\s+di\s+cui\s+all.art\.?\s*4,\s*commi\s+6-ter/i.test(text)) return null;
+  return (text.match(/relativa\s+all.anno\s+(20\d\d)/i) || [])[1] || 'senza anno';
+}
+export const certificateTarget = ({ year, employer }) => ({
+  folder: ['buste paga', employerFolder(employer)].filter(Boolean), label: 'certificazione unica', name: `${year} Certificazione unica.pdf`,
+});
+export const isArchivedCertificate = (name) => /^20\d\d Certificazione unica\b/i.test(name);
+
 export function isPayslip(raw) {
   const text = cleanCaps(raw);
-  if (/certificazione\s+unica/i.test(text)) return false; // la CU ha quasi le stesse parole, ma è annuale
+  if (certificateYear(text)) return false; // la CU ha quasi le stesse parole, ma è annuale
   const title = TITLE.test(text), net = NET.test(text);
   if (!title && !net) return false;
   const n = SIGNALS.filter((re) => re.test(text)).length;
@@ -29,7 +40,7 @@ export function isPayslip(raw) {
 // Le date con il giorno (assunzione, nascita, pagamento) non contano.
 function monthsIn(line, numeric) {
   const out = [];
-  for (const m of line.matchAll(new RegExp(`(\\d{1,2}[°\\s]+)?\\b(${MONTH_RE})\\b[\\s\\-/']*(20\\d\\d)\\b`, 'gi'))) {
+  for (const m of line.matchAll(new RegExp(`((?<!\\d)\\d{1,2}[°\\s]+)?\\b(${MONTH_RE})\\b[\\s\\-/']*(20\\d\\d)\\b`, 'gi'))) {
     if (!m[1]) out.push(`${m[3]}-${p2(MONTHS.indexOf(m[2].toLowerCase()) + 1)}`);
   }
   if (numeric) {
@@ -90,11 +101,14 @@ export function periodFromName(name) {
 
 // ---------- Importi ----------
 // Da alzare quando il lettore impara un formato nuovo: alla sincronizzazione successiva le buste paga vengono rilette.
-export const READER = 2;
+export const READER = 3;
 const AMOUNT = /^-?\d{1,3}(?:\.\d{3})*,\d{2}-?$/;
 const num = (s) => { const v = Number(s.replace(/-/g, '').replace(/\./g, '').replace(',', '.')); return s.includes('-') ? -v : v; };
-const r2 = (v) => Math.round(v * 100) / 100;
+const r2 = (v) => Math.round(v * 100) / 100 + 0; // + 0: niente "-0"
 const TAX = /irpef|imposta\s+sost|addizional|add\.?\s*(?:reg|com)|trattamento\s+integrativo|\bL\.?\s*207|conguaglio\s+730/i;
+
+// Importi letti dal cedolino, con il primo formato che lo riconosce (null: nessuno).
+export const payslipAmounts = (lines) => zucchetti(lines) || summaryTable(lines) || dottedForm(lines);
 
 /**
  * Importi di un cedolino Zucchetti (il formato più diffuso). Ogni voce sta nella colonna Trattenute o Competenze;
@@ -102,7 +116,7 @@ const TAX = /irpef|imposta\s+sost|addizional|add\.?\s*(?:reg|com)|trattamento\s+
  * @param {Array<{page,top,text,words}>} lines righe da pdfLines
  * @returns {null | object} null se il formato non è riconosciuto; balanced: false se i conti non tornano
  */
-export function payslipAmounts(lines) {
+function zucchetti(lines) {
   const ls = lines.map((l) => ({ ...l, text: cleanCaps(l.text) }));
   const head = ls.findIndex((l) => /VOCI VARIABILI DEL MESE/.test(l.text) && /TRATTENUTE/.test(l.text) && /COMPETENZE/.test(l.text));
   if (head < 0) return null;
@@ -154,6 +168,68 @@ export function payslipAmounts(lines) {
   return out;
 }
 
+const amountsIn = (l) => l.words.filter((w) => AMOUNT.test(w.text)).map((w) => ({ x: w.x0, end: w.x1, v: num(w.text) }));
+const near = (a, b) => Math.abs(a - b) < 0.005;
+
+// Risultato comune ai formati senza TFR né fondo pensione. rows: { text, comp, held } con competenze e trattenute.
+// Rimborsi e crediti d'imposta stanno tra le competenze, ma abbassano le tasse: non sono lordo.
+function settle(rows, { totC, totT, net, tax: isTax, inps: isInps }) {
+  const sum = (k, re) => r2(rows.filter((r) => !re || re.test(r.text)).reduce((a, r) => a + r[k], 0));
+  const gross = r2(totC - sum('comp', isTax)), tax = r2(sum('held', isTax) - sum('comp', isTax));
+  const inps = r2(rows.filter((r) => isInps.test(r.text) && !isTax.test(r.text)).reduce((a, r) => a + r.held - r.comp, 0));
+  return { gross, inps, tax, pension: 0, pensionEmployer: 0, tfrFund: 0, tfrCompany: 0, net, other: r2(gross - inps - tax - net),
+    balanced: near(sum('comp'), totC) && near(sum('held'), totT) && near(totC - totT, net) };
+}
+
+// Cedolini degli atenei (Cineca), in due versioni: "Dati riepilogativi cedolino" con una riga per gruppo di voci, e
+// quella con i codici voce. Entrambe finiscono con i totali e "Netto a pagare".
+function summaryTable(lines) {
+  const start = lines.findIndex((l) => /DATI RIEPILOGATIVI CEDOLINO|^\s*Voce\s+Descrizione\s+Trattenute\s+Competenze/i.test(l.text));
+  if (start < 0) return null;
+  const head = lines.slice(start).find((l) => /Competenze/i.test(l.text) && /Trattenute/i.test(l.text));
+  if (!head) return null;
+  const at = (re) => head.words.find((w) => re.test(w.text)).x1;
+  const xC = at(/^Competenze/i), xT = at(/^Trattenute/i);
+  const rows = [];
+  let tot = null, net = null;
+  for (const l of lines.slice(lines.indexOf(head) + 1)) {
+    const a = amountsIn(l);
+    if (/Netto a pagare/i.test(l.text)) { net = a.at(-1)?.v ?? null; break; }
+    // Importi allineati a destra: ognuno va alla colonna con il bordo destro più vicino.
+    const row = { text: l.text, comp: 0, held: 0 };
+    for (const { end, v } of a) row[Math.abs(end - xC) < Math.abs(end - xT) ? 'comp' : 'held'] += v;
+    if (/\bTOTAL[EI]\b/i.test(l.text)) tot = row; else if (a.length) rows.push(row);
+  }
+  if (!tot || net == null) return null;
+  return settle(rows, { totC: tot.comp, totT: tot.held, net, tax: /(?<!extra)erarial|fiscal|irpef|imposta|addizional/i, inps: /previd|contribut/i });
+}
+
+// Cedolino a caselle con "IMPORTO DA PAGARE" in fondo. L'IRPEF del mese non ha una riga tra le voci: sta solo nella
+// casella "Ritenute fiscali nette" e nel totale delle trattenute, quindi le due devono coincidere.
+function dottedForm(lines) {
+  const find = (re) => lines.findIndex((l) => re.test(l.text));
+  const head = find(/^CODICE\s+DESCRIZIONE.*COMPETENZE\s+TRATTENUTE/), social = find(/^IMPONIB\. CONTRIBUTIVO MESE/);
+  const fiscal = find(/^IMPONIB\. FISCALE NETTO/), total = find(/^TOTALE COMPETENZE\s+TOTALE TRATTENUTE.*IMPORTO DA PAGARE/);
+  if (head < 0 || social < head || fiscal < social || total < fiscal) return null;
+  const x = (i, re, n = 0) => lines[i].words.filter((w) => re.test(w.text))[n].x0;
+  const between = (i, j) => lines.slice(i + 1, j).flatMap(amountsIn);
+  const xC = x(head, /^COMPETENZE/) - 10, xT = x(head, /^TRATTENUTE/) - 20;
+  const rows = [];
+  for (const l of lines.slice(head + 1, social)) {
+    const last = amountsIn(l).at(-1);
+    if (last && last.x >= xC) rows.push({ text: l.text, comp: last.x < xT ? last.v : 0, held: last.x < xT ? 0 : last.v });
+  }
+  const totals = lines[total + 1] ? amountsIn(lines[total + 1]) : [];
+  if (totals.length < 3) return null;
+  const xHeld = x(total, /^TOTALE/, 1) - 10, xSaldo = x(total, /^SALDO/) - 10;
+  const totC = totals.find((a) => a.x < xHeld)?.v ?? 0, totT = totals.find((a) => a.x >= xHeld && a.x < xSaldo)?.v ?? 0;
+  const xTax = x(fiscal, /^RITENUTE/) - 10, xAgg = x(fiscal, /^IMPON\./) - 5;
+  const tax = Math.abs(between(fiscal, total).find((a) => a.x >= xTax && a.x < xAgg)?.v ?? 0);
+  const inps = between(social, fiscal).filter((a) => a.x >= x(social, /^CONTRIBUTI$/) - 10).reduce((s, a) => s + a.v, 0);
+  rows.push({ text: 'IRPEF del mese', comp: 0, held: tax }, { text: 'Contributi del mese', comp: 0, held: inps });
+  return settle(rows, { totC, totT, net: totals.at(-1).v, tax: /irpef|credito legge|trattamento integrativo|addizional/i, inps: /^Contributi del mese/ });
+}
+
 // Nome del datore: nei cedolini Zucchetti è sotto "Codice Azienda / Ragione Sociale"; altrimenti la prima
 // riga in alto con una forma societaria o un ateneo.
 export function payslipEmployer(lines) {
@@ -189,6 +265,13 @@ export function matchesEmployer(folder, employer) {
     return false;
   };
   return f.length >= 2 && eat(f, 0);
+}
+
+// Lo stesso cedolino può esistere in due versioni, e una può non avere il nome del datore: se mese, tipo e netto sono
+// gli stessi di una busta paga con il datore, è lei. Restituisce il datore, o ''.
+export function sameSlipEmployer(p, store) {
+  if (p.employer || p.net == null) return '';
+  return Object.values(store || {}).find((q) => q.employer && q.month === p.month && q.kind === p.kind && q.net === p.net)?.employer || '';
 }
 
 export const payslipKey = (p) => `${p.month}|${p.kind}|${p.employer || ''}`;
