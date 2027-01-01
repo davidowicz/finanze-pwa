@@ -1551,7 +1551,7 @@ function activePlans() {
   const list = inv.plans.filter((p) => p.last >= limit);
   return { list, monthly: list.reduce((a, p) => a + p.typical, 0) };
 }
-// Nome di un piano: il fondo del dossier se la sigla del conto (es. "LE23") è stata collegata, altrimenti la causale.
+// Nome di un piano: il fondo del dossier se la sigla del conto (es. "AB12") è stata collegata, altrimenti la causale.
 function planLabel(p, pf) {
   const code = Object.keys(pf?.bankCodes || {}).find((c) => p.name.split(' ').includes(c));
   return code ? `${prettyName(pf.bankCodes[code])} (${code})` : p.name.split(' ').map((w) => (/\d/.test(w) ? w : w.charAt(0) + w.slice(1).toLowerCase())).join(' ');
@@ -1838,7 +1838,7 @@ function storePayslip(p) {
 }
 
 function phaseDialog(p) {
-  const name = h('input', { class: 'input', value: p?.name || '', required: true, placeholder: 'es. Stage a Milano' });
+  const name = h('input', { class: 'input', value: p?.name || '', required: true, placeholder: 'es. Primo lavoro' });
   const start = h('input', { class: 'input', type: 'date', value: p?.start || '', required: true });
   const end = h('input', { class: 'input', type: 'date', value: p?.end || '' });
   openDialog(p ? 'Modifica fase' : 'Nuova fase', h('div', { class: 'form' },

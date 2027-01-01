@@ -6,3 +6,7 @@ finanze-backup-*.json
 storico*.json
 *.pdf
 regole*.json
+*.json
+*.json.gz
+*.bundle
+.env*

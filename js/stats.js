@@ -71,7 +71,7 @@ export function completeUntil(txs) {
 }
 
 // Piani di accumulo: versamenti "PAC e fondi" con la stessa causale (numeri e date tolti) ripetuti almeno 3 volte.
-// Le cifre isolate (date, numeri di deposito) cambiano da una rata all'altra; le sigle come "LE23" no
+// Le cifre isolate (date, numeri di deposito) cambiano da una rata all'altra; le sigle come "AB12" no
 // e distinguono i fondi.
 export const planKey = (t) => normText(`${t.op} ${t.details}`)
   .replace(/\b\d+\b/g, ' ')
@@ -162,9 +162,12 @@ export function monthlySeries(txs, from, to, opts = {}) {
 }
 
 // ---------- Stipendio e scatti ----------
+// Gli atenei compaiono sul conto con il nome intero o con la sigla (POLITO, POLIBA…): stesso datore.
+const POLYTECHNICS = { MI: 'Milano', TO: 'Torino', BA: 'Bari' };
 function employerOf(t) {
   const text = normText(`${t.op} ${t.details}`);
-  if (/POLIMI|POLITECNICO/.test(text)) return 'Politecnico di Milano';
+  const poly = text.match(/\bPOLI(?:TECNICO (?:DI )?)?(MI|TO|BA)/);
+  if (poly) return `Politecnico di ${POLYTECHNICS[poly[1]]}`;
   const m = text.match(/MITT\.:\s*(.+?)\s+COD/);
   let name = m ? m[1] : (t.op || 'Datore di lavoro');
   name = name.replace(/\(.*$/, '').replace(/\bSOCIETA\b.*$/, '').trim();
@@ -262,7 +265,7 @@ export function dataBounds(txs) {
 
 // ---------- Investimenti (solo dai movimenti del conto: importi versati, non il valore di mercato) ----------
 // Nome leggibile di un piano: le parole che restano togliendo quelle generiche, i numeri e i trattini.
-// Es. "FONDO SOTTOSCRITTO - LE23 - DEPOSITO 12345/000000000000" -> "LE23".
+// Es. "FONDO SOTTOSCRITTO - AB12 - DEPOSITO 12345/000000000000" -> "AB12".
 const GENERIC_PLAN_WORDS = /^(INVESTIMENTO|INVESTIMENTI|IN|FONDI|FONDO|COMUNI|COMUNE|SOTTOSCRITTO|SOTTOSCRIZIONE|DEPOSITO|DOSSIER|VERSAMENTO|VERSAMENTI|PIANO|PIANI|DI|ACCUMULO|PAC|ADDEBITO|AGGIUNTIVO|RATA|DEL|AL|N\.?)$/;
 export function planName(t) {
   const words = normText(`${t.op} ${t.details}`).trim().split(' ')

@@ -11,7 +11,7 @@ import { openPdf, pdfLines, parseItAmount } from './intesa-pdf.js';
 const DAY = 86400000;
 const toIso = (d) => { const [dd, mm, yy] = d.split(/[.\s]/); return `${yy}-${mm.padStart(2, '0')}-${dd.padStart(2, '0')}`; };
 
-// "+15 637, 69" (con caratteri di separazione) → 15637.69 ; "- 2, 979" → -2.979
+// "+12 345, 67" (con caratteri di separazione) → 12345.67 ; "- 1, 234" → -1.234
 export function num(s) {
   const t = String(s).replace(/[^0-9,+-]/g, '');
   const n = Number(t.replace(',', '.'));
@@ -20,7 +20,7 @@ export function num(s) {
 }
 const r2 = (n) => Math.round(n * 100) / 100;
 
-// Testo della riga con i numeri ricomposti: "+15\u0019 637, 69" → "+15637,69", "- 2, 979" → "-2,979".
+// Testo della riga con i numeri ricomposti: "+12\u0019 345, 67" → "+12345,67", "- 1, 234" → "-1,234".
 // Il separatore delle migliaia è il carattere \u0019 seguito da uno spazio.
 const clean = (s) => s.replace(/\u0019\s*/g, '').replace(/(\d), (\d)/g, '$1,$2').replace(/(^|\s)([+-]) (?=\d+,\d)/g, '$1$2');
 
@@ -178,7 +178,7 @@ export function portfolioStats(reports, txs, income = null) {
 
   // 2. Le altre sottoscrizioni corrispondono a un addebito sul conto dello stesso importo, entro 7 giorni.
   //    A parità di importo e data vince il movimento che cita il codice interno dello strumento o
-  //    la stessa sigla (es. "LE23") già abbinata a quello strumento.
+  //    la stessa sigla (es. "AB12") già abbinata a quello strumento.
   const bank = txs.filter((t) => isInvestmentTx(t));
   const used = new Set();
   const codeOf = new Map(); // strumento → sigla nel conto
@@ -253,7 +253,7 @@ export function portfolioStats(reports, txs, income = null) {
   }
 
   const subs = moves.filter((x) => x.dir === 'in');
-  // Sigla usata nel conto (es. "LE23") → nome dello strumento, per dare un nome ai piani di accumulo.
+  // Sigla usata nel conto (es. "AB12") → nome dello strumento, per dare un nome ai piani di accumulo.
   const bankCodes = Object.fromEntries([...codeOf].map(([k, c]) => [c, instr.get(k)?.name || k]));
   return {
     reports: list, latest, value, paid, income: incomeTotal, loose: r2(sumOf(loose)), lateIncome: r2(sumOf(allIncome.filter((x) => x.date > latest.periodEnd))),
