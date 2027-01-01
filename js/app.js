@@ -1,7 +1,7 @@
 import * as db from './db.js';
 import { parseIntesaWorkbook, suggestKeyword, normText } from './intesa.js';
 import { parseIntesaPdf, openPdf, pdfLines, detectPdfType, INVEST_DOC_LABELS } from './intesa-pdf.js';
-import { parseRendicontoTitoli, portfolioStats } from './portfolio.js';
+import { parseRendicontoTitoli, portfolioStats, parseEventiTitoli, eventKey, investIncome } from './portfolio.js';
 import { driveTarget, finalName } from './docnames.js';
 import { payslipPeriod, payslipTarget, isArchivedPayslip, periodFromName, payslipAmounts, payslipEmployer, employerFolder, matchesEmployer, payslipKey, payslipRows, sameSlipEmployer, certificateYear, READER, monthName, validMonth, PAYSLIP_KINDS } from './payslip.js';
 import { MANAGED, stamp, maybeMisplaced, sortPlan } from './sorting.js';
@@ -53,6 +53,7 @@ async function load() {
     statements: await db.getMeta('statements', {}),
     drive: await db.getMeta('drive', { clientId: '', folder: '', files: {}, lastSync: null }),
     portfolio: await db.getMeta('portfolio', {}),
+    events: await db.getMeta('events', {}), // cedole e plusvalenze accreditate
     payslips: await db.getMeta('payslips', {}),
     contracts: await db.getMeta('contracts', {}),
     notify: await db.getMeta('notify', {}),
@@ -160,6 +161,7 @@ const totals = () => memo('totals', () => { const { from, to } = periodRange(); 
 const series = () => memo('series', () => { const { from, to } = periodRange(); return monthlySeries(state.stat, from, to); });
 const homeAndTrips = () => memo('places', () => { const { from, to } = periodRange(); return houseAndTrips(splitData(), from, to); });
 const portfolio = () => memo('portfolio', () => portfolioStats(state.meta.portfolio, state.txs));
+const income = () => memo('income', () => investIncome(state.meta.events, state.txs));
 const slips = () => memo('slips', () => { const { from, to } = periodRange(); return payslipsIn(from, to); });
 const uncategorized = () => memo('uncat', () => state.stat.filter((t) => !t.category && !t.virtual));
 const toCheck = () => memo('check', () => investCandidates(state.txs));
@@ -419,7 +421,7 @@ function txExtra(t) {
 }
 function txRow(t, { withDate = false } = {}) {
   const amount = `${t.amount > 0 ? '+' : ''}${euro(t.amount, 2)}`;
-  return row({ look: lookOf(t), name: txName(t), sub: [withDate ? shortDay(t.date) : null, t.category || 'Senza categoria', txExtra(t)].filter(Boolean).join(' · '), value: amount, valueClass: t.amount > 0 ? 'good' : '', onclick: () => openTx(t) });
+  return row({ look: lookOf(t), name: txName(t), sub: [withDate ? (withDate === 'year' ? fmtDate : shortDay)(t.date) : null, t.category || 'Senza categoria', txExtra(t)].filter(Boolean).join(' · '), value: amount, valueClass: t.amount > 0 ? 'good' : '', onclick: () => openTx(t) });
 }
 
 // Le rettifiche di Splitwise si vedono solo filtrando per categoria, così la somma torna con la Home.
@@ -566,6 +568,7 @@ function documents() {
   const out = [];
   for (const s of Object.values(state.meta.statements || {})) out.push({ kind: 'estratto', type: 'Estratto conto', name: `Estratto conto al ${fmtDate(s.endDate)}`, used: 'Movimenti', date: s.endDate, state: 'Letto', ok: true });
   for (const p of Object.values(state.meta.portfolio || {})) out.push({ kind: 'rendiconto', type: 'Rendiconto titoli', name: `Rendiconto titoli al ${fmtDate(p.periodEnd)}`, used: 'Investimenti', date: p.periodEnd, state: 'Letto', ok: true });
+  for (const e of Object.values(state.meta.events || {})) out.push({ kind: 'eventi', type: 'Cedole e plusvalenze', name: `Cedole e plusvalenze del ${fmtDate(e.date)}`, used: 'Investimenti', date: e.date, state: 'Letto', ok: true });
   for (const p of Object.values(state.meta.payslips || {})) out.push({ kind: 'busta', type: 'Busta paga', name: `Busta paga ${p.kind === 'mensile' ? monthName(p.month) : `${p.kind} ${p.month.slice(0, 4)}`}`, sub: p.employer ? cap(employerFolder(p.employer)) : '', used: p.tfrFund || p.pension || p.pensionEmployer ? 'Lavoro, Investimenti' : 'Lavoro', date: `${p.month}-28`, state: p.gross != null ? 'Letta' : 'Solo archiviata', ok: p.gross != null });
   for (const g of state.meta.splitwise.groups) out.push({ kind: 'splitwise', type: 'Splitwise', name: g.name, used: { casa: 'Casa', viaggio: 'Viaggi', misto: 'Viaggi, Movimenti' }[g.type] || 'Non contato', date: g.exportedAt || g.updatedAt?.slice(0, 10) || span(g).to, state: 'Letto', ok: true });
   return out.sort((a, b) => (a.date < b.date ? 1 : -1));
@@ -934,7 +937,7 @@ function renderInvest(main) {
   const paidLegend = [{ name: 'Valore', color: COLORS.invest }, { name: 'Versato', color: 'var(--k-neutral)' }];
   if (pf) {
     main.append(cols('c12', lead(euro(pf.value), [h('strong', { class: goodBad(pf.gain) }, `${signed(pf.gain)}, ${sPct(pf.gainPct)}`), ` su ${euro(pf.paid)} versati`],
-      field('Piani di accumulo', plans.monthly ? `${euro(plans.monthly)} al mese` : 'nessuno attivo'), field('Ultimo rendiconto', longDate(pf.latest.periodEnd)), field(`Versato ${inThePeriod()}`, euro(inv.net))),
+      field('Piani di accumulo', plans.monthly ? `${euro(plans.monthly)} al mese` : 'nessuno attivo'), income().total ? field('Cedole e plusvalenze incassate', euro(income().total), 'good') : null, field('Ultimo rendiconto', longDate(pf.latest.periodEnd)), field(`Versato ${inThePeriod()}`, euro(inv.net))),
     card('main-chart', title('Valore e versato', legend(paidLegend)), chart((box) => lineChart(box, { months: pf.series.map((x) => x.date.slice(0, 7)), height: wide ? 250 : 190, label: 'Valore e versato del dossier, fine di ogni trimestre', series: [
       { name: 'Valore', color: COLORS.invest, area: true, values: pf.series.map((x) => x.value) }, { name: 'Versato', color: 'var(--k-neutral)', dash: true, values: pf.series.map((x) => x.paid) }],
       extraTip: (i) => [{ name: 'guadagno', value: signed(pf.series[i].value - pf.series[i].paid) }] })))));
@@ -944,12 +947,18 @@ function renderInvest(main) {
       card('main-chart', title('Versato nel tempo'), chart((box) => drawPaid(box, rows, wide ? 250 : 190)), source('Dal conto si vede quanto hai versato, non quanto vale. Carica i rendiconti titoli in Documenti per vedere anche il valore.'))),
     pension || '');
   }
+  if (income().total) main.append(incomeCard());
   if (cands.length) main.append(checkCard(cands));
   if (!pf || pension) main.append(plansCard(inv, pf));
 
   if (pf) { const box = h('div', { class: 'chart' }); main.append(onOpen(extra(`Versato dal conto ${inThePeriod()}: ${euro(inv.net)}`, h('div', { class: 'fields-in' }, field('Usciti dal conto', euro(inv.totalOut)), field('Rientrati', euro(inv.totalBack)), field('In media al mese', euro(inv.net / (s.months || 1))), field('Una tantum', euro(s.investedOneOff))), box,
     h('p', { class: 'muted small' }, 'Tutti gli investimenti pagati dal conto, compresi quelli fuori dal dossier Intesa.')), () => drawPaid(box, rows, 200))); }
-  if (inv.oneOff.length) main.append(extra(`Versamenti una tantum (${inv.oneOff.length})`, h('p', { class: 'muted small' }, 'Bonifici e sottoscrizioni fuori dai piani, dal più grande. Tocca per correggere.'), h('div', { class: 'rows' }, ...inv.oneOff.slice(0, 25).map((t) => txRow(t, { withDate: true })))));
+  // Gli altri versamenti una tantum si vedono lo stesso, a parte: "Dossier e conto a confronto" guarda tutto lo storico.
+  const others = investStats(state.txs).oneOff.filter((t) => !inv.oneOff.includes(t));
+  const rowsOf = (list) => h('div', { class: 'rows' }, ...list.slice(0, 25).map((t) => txRow(t, { withDate: 'year' })));
+  if (inv.oneOff.length || others.length) main.append(extra(`Versamenti una tantum ${inThePeriod()} (${inv.oneOff.length})`, h('p', { class: 'muted small' }, 'Bonifici e sottoscrizioni fuori dai piani, dal più grande. Tocca per correggere.'),
+    inv.oneOff.length ? rowsOf(inv.oneOff) : h('p', { class: 'muted' }, 'Nessuno nel periodo scelto.'),
+    others.length ? h('div', {}, h('h3', { class: 'subhead' }, `Fuori dal periodo scelto (${others.length})`), rowsOf(others)) : null));
   if (inv.byYear.length > 1) main.append(extra('Anno per anno', h('div', { class: 'table-wrap' }, h('table', { class: 'table' },
     h('thead', {}, h('tr', {}, h('th', {}, 'Anno'), ...INVEST_CATEGORIES.map((c) => h('th', { class: 'num' }, c)), h('th', { class: 'num' }, 'Netto'))),
     h('tbody', {}, ...inv.byYear.map((y) => h('tr', {}, h('td', {}, y.year), ...INVEST_CATEGORIES.map((c) => h('td', { class: 'num' }, euro(y.byCat[c] || 0))), h('td', { class: 'num' }, euro(y.net)))))))));
@@ -960,7 +969,6 @@ const drawPaid = (box, rows, height) => lineChart(box, { months: rows.map((r) =>
 function holdingsCard(pf) {
   const list = pf.holdings.map((x, i) => ({ ...x, color: SHADES[Math.min(i, 4)] })).sort((a, b) => b.value - a.value).map((x, i) => ({ ...x, color: SHADES[Math.min(i, 4)] }));
   const share = (x) => pct(pf.value ? x.value / pf.value : null);
-  const income = state.txs.filter((t) => t.date >= pf.reports[0].periodStart && t.category === 'Cedole e dividendi' && t.amount > 0).reduce((a, t) => a + t.amount, 0);
   const dot = (x) => h('span', { class: 'legend-key', style: `background:${x.color}` });
   return card('', title('Cosa hai'), splitBar(list.map((x) => ({ value: x.value, color: x.color }))),
     isWide() ? h('div', { class: 'table-wrap' }, h('table', { class: 'table' }, h('thead', {}, h('tr', {}, h('th', {}, 'Strumento'), ...['Peso', 'Versato', 'Valore', 'Guadagno'].map((x) => h('th', { class: 'num' }, x)))),
@@ -969,7 +977,20 @@ function holdingsCard(pf) {
       h('tfoot', {}, h('tr', {}, h('td', {}, 'Totale'), h('td', { class: 'num' }, '100%'), h('td', { class: 'num' }, euro(pf.paid)), h('td', { class: 'num' }, euro(pf.value)), h('td', { class: `num ${goodBad(pf.gain)}` }, signed(pf.gain))))))
       : h('div', { class: 'rows' }, ...list.map((x) => h('div', { class: 'row' }, h('span', { class: 'hold-dot' }, dot(x)), h('span', { class: 'row-main' }, h('span', { class: 'row-name' }, prettyName(x.name)), h('span', { class: 'row-sub' }, `${share(x)} del totale, ${x.kind}`)), h('span', { class: 'row-end' }, h('span', { class: 'row-value' }, euro(x.value)), h('span', { class: `row-sub ${goodBad(x.gain)}` }, signed(x.gain)))))),
     ...pf.closed.map((c) => h('p', { class: 'muted small' }, `${prettyName(c.name)}: non più in portafoglio (spostato con uno switch o rimborsato), ${c.paid < 0 ? `guadagno realizzato ${euro(-c.paid, 2)}` : `perdita realizzata ${euro(c.paid, 2)}`}, già compreso nel totale.`)),
-    source(`Dossier titoli al ${longDate(pf.latest.periodEnd)}.${income ? ` In più hai incassato ${euro(income)} di cedole e plusvalenze sul conto.` : ''}`));
+    source(`Dossier titoli al ${longDate(pf.latest.periodEnd)}.${income().total ? ` Il guadagno non comprende ${euro(income().total)} di cedole e plusvalenze già incassate sul conto.` : ''}`));
+}
+
+// Cedole e plusvalenze arrivate sul conto: soldi già incassati, oltre al valore del dossier.
+function incomeCard() {
+  const { docs, others, last, total } = income();
+  const status = (e) => e.status === 'waiting' ? `Documento di Intesa con valuta ${fmtDate(e.date)}: l'accredito comparirà tra i movimenti col prossimo estratto conto (ora arrivano al ${fmtDate(last)}).`
+    : e.status === 'missing' ? `L'accredito del ${fmtDate(e.date)} da ${euro(e.total, 2)} non si trova nei movimenti del conto: controlla che non manchi un estratto.`
+      : e.onAccount < e.total - 0.005 ? `Il ${fmtDate(e.date)} sul conto sono arrivati ${euro(e.onAccount, 2)} su ${euro(e.total, 2)}: la differenza di solito sono le tasse.` : `Accredito del ${fmtDate(e.date)} ritrovato nel conto.`;
+  return card('', title('Cedole e plusvalenze'), big(euro(total, 2), 'incassati sul conto in tutto, oltre al valore del dossier'),
+    h('div', { class: 'rows' },
+      ...docs.slice().reverse().flatMap((e) => e.gains.map((x) => row({ look: ['investimenti', 'investimenti'], name: prettyName(x.name), sub: `${fmtDate(x.date)} · ${cap(x.what)}`, value: `+${euro(x.amount, 2)}`, valueClass: 'good' }))),
+      ...others.slice().sort((a, b) => (a.date < b.date ? 1 : -1)).map((t) => txRow(t, { withDate: 'year' }))),
+    ...docs.slice().reverse().map((e) => h('p', { class: e.status === 'missing' ? 'warn small' : 'muted small' }, status(e))));
 }
 
 // Fondo pensione: quello che entra ogni mese dalla busta paga. Dal conto non si vede.
@@ -1018,8 +1039,8 @@ function portfolioCheck(pf) {
       ? `Dopo il ${fmtDate(pf.latest.periodEnd)} il conto mostra ${pf.after.length} versamenti per ${euro(-pf.after.reduce((a, t) => a + t.amount, 0))}: entreranno nel prossimo rendiconto.`
       : `Il conto arriva al ${fmtDate(lastBank)}, il dossier al ${fmtDate(pf.latest.periodEnd)}: il valore aggiornato arriva col prossimo rendiconto.`) : null,
     pf.outside.length ? h('div', {}, h('h3', { class: 'subhead' }, 'Investimenti fuori dal dossier'),
-      h('p', { class: 'muted small' }, `Dal ${fmtDate(pf.reports[0].periodStart)} sono usciti dal conto ${euro(-pf.outside.reduce((a, t) => a + t.amount, 0))} per investire altrove (bonifici verso altri conti o broker): qui se ne vede solo l'uscita, non il valore.`),
-      h('div', { class: 'rows' }, ...pf.outside.map((t) => txRow(t, { withDate: true })))) : null,
+      h('p', { class: 'muted small' }, `Dal ${fmtDate(pf.reports[0].periodStart)}, qualunque sia il periodo scelto, sono usciti dal conto ${euro(-pf.outside.reduce((a, t) => a + t.amount, 0))} per investire altrove (bonifici verso altri conti o broker): qui se ne vede solo l'uscita, non il valore.`),
+      h('div', { class: 'rows' }, ...pf.outside.map((t) => txRow(t, { withDate: 'year' })))) : null,
     pf.stampDuty ? h('p', { class: 'muted small' }, `Imposta di bollo sul dossier pagata dal conto: ${euro(pf.stampDuty, 2)}.`) : null,
     h('details', {}, h('summary', {}, `Tutti i movimenti del dossier (${pf.moves.length})`),
       h('div', { class: 'table-wrap' }, h('table', { class: 'table compact' },
@@ -1508,8 +1529,12 @@ async function syncDrive() {
     cfg.files = cfg.files || {}; cfg.sorted = cfg.sorted || {};
     // Buste paga archiviate con una versione che non leggeva ancora gli importi: si rileggono una volta.
     cfg.slips = cfg.slips || {};
+    // Cedole e plusvalenze: fino alla v21 venivano solo riconosciute, quindi si rileggono una volta.
+    cfg.events = cfg.events || {};
+    const maybeEvents = (f) => /plusvalenz|cedol|dividend|provent/i.test(f.name) || f.path.at(-1) === 'sottoscrizioni e certificati';
     const slipMark = (f) => `${f.md5Checksum || f.modifiedTime}|${READER}`;
     const todo = files.filter((f) => (isArchivedPayslip(f.name) && cfg.slips[f.id] !== slipMark(f)) || cfg.files[f.id] !== (f.md5Checksum || f.modifiedTime)
+      || (maybeEvents(f) && cfg.events[f.id] !== (f.md5Checksum || f.modifiedTime))
       || (sorting && maybeMisplaced(f) && cfg.sorted[f.id] !== stamp(f)));
     if (!todo.length) {
       cfg.lastSync = new Date().toISOString(); await db.setMeta('drive', cfg);
@@ -1520,7 +1545,7 @@ async function syncDrive() {
     const items = [];
     for (const f of todo) items.push({ name: f.name, data: await drive.downloadFile(f.id, tokenValue), _id: f.id, _v: f.md5Checksum || f.modifiedTime, _file: f });
     const auto = await importPdfs(items, { fromDrive: true, sorting });
-    for (const it of items) { cfg.files[it._id] = it._v; if (it._slip) cfg.slips[it._id] = slipMark(it._file); }
+    for (const it of items) { cfg.files[it._id] = it._v; if (it._slip) cfg.slips[it._id] = slipMark(it._file); if (maybeEvents(it._file)) cfg.events[it._id] = it._v; }
     cfg.lastSync = new Date().toISOString();
     await db.setMeta('drive', cfg);
     if (auto.length) {
@@ -1741,7 +1766,7 @@ async function importPdfs(files, { fromDrive = false, sorting = false } = {}) {
   const lib = await loadPdfjs();
   state.meta.statements = state.meta.statements || {};
   const rows = [];
-  let added = 0, dupTot = 0, crossTot = 0, uncat = 0, portfolioCount = 0;
+  let added = 0, dupTot = 0, crossTot = 0, uncat = 0, portfolioCount = 0, eventCount = 0;
   const skipped = {}; // documenti degli investimenti riconosciuti ma non necessari, per tipo
   // PDF scelti dal telefono o dal PC, da salvare su Drive nella cartella giusta. Il nome si decide alla fine,
   // quando i rendiconti titoli dello stesso import hanno già dato un nome ai fondi.
@@ -1770,6 +1795,17 @@ async function importPdfs(files, { fromDrive = false, sorting = false } = {}) {
         portfolioCount++;
         await queue(f, bytes, doc, type, p);
         rows.push({ file: f.name, label, key: p.periodEnd, text: `${was ? 'aggiornato' : 'nuovo'}: valore ${euro(p.total, 2)}, ${p.movements.length} movimenti` });
+        continue;
+      }
+      if (type === 'eventi-titoli') {
+        const e = await parseEventiTitoli(doc);
+        if (!e.balanced) { rows.push({ file: f.name, label: '', key: e.date, text: `non importato: gli accrediti non sommano ${euro(e.total, 2)}. Mandalo a Claude per controllare il formato.`, bad: true }); continue; }
+        const key = eventKey(e), was = state.meta.events[key];
+        const { balanced, ...data } = e;
+        state.meta.events[key] = { ...data, file: f.name };
+        eventCount++;
+        await queue(f, bytes, doc, type, e);
+        rows.push({ file: f.name, label: 'Cedole e plusvalenze', key: e.date, text: `${was ? 'aggiornato' : 'nuovo'}: ${euro(e.total, 2)} accreditati con valuta ${fmtDate(e.date)}` });
         continue;
       }
       if (INVEST_DOC_LABELS[type]) { skipped[INVEST_DOC_LABELS[type]] = (skipped[INVEST_DOC_LABELS[type]] || 0) + 1; await queue(f, bytes, doc, type, null); continue; }
@@ -1855,6 +1891,7 @@ async function importPdfs(files, { fromDrive = false, sorting = false } = {}) {
   await db.setMeta('statements', state.meta.statements);
   await db.setMeta('imports', state.meta.imports);
   if (portfolioCount) await db.setMeta('portfolio', state.meta.portfolio);
+  if (eventCount) await db.setMeta('events', state.meta.events);
   if (payslips) await db.setMeta('payslips', state.meta.payslips);
   render();
   const gaps = statementsSummary().gaps;
@@ -1943,6 +1980,7 @@ async function importJson(file) {
       await db.setMeta('splitwise', state.meta.splitwise);
     }
     if (data.meta?.ui && (data.meta.ui.updatedAt || '') > (state.meta.ui.updatedAt || '')) { state.meta.ui = data.meta.ui; await db.setMeta('ui', data.meta.ui); }
+    if (data.meta?.events) { state.meta.events = { ...data.meta.events, ...state.meta.events }; await db.setMeta('events', state.meta.events); }
     if (data.meta?.payslips) { state.meta.payslips = { ...data.meta.payslips, ...state.meta.payslips }; await db.setMeta('payslips', state.meta.payslips); }
     if (data.meta?.statements) { state.meta.statements = { ...data.meta.statements, ...state.meta.statements }; await db.setMeta('statements', state.meta.statements); }
     await recategorizeAll();
@@ -1960,7 +1998,7 @@ async function exportBackup() {
   const data = {
     app: APP_ID, version: 1, exportedAt: new Date().toISOString(),
     transactions: state.txs, rules: state.rules, phases: state.phases,
-    meta: { historyCutoff: state.meta.historyCutoff, customCategories: customCategories(), portfolio: state.meta.portfolio, payslips: state.meta.payslips, contracts: state.meta.contracts, splitwise: state.meta.splitwise, statements: state.meta.statements, ui: state.meta.ui },
+    meta: { historyCutoff: state.meta.historyCutoff, customCategories: customCategories(), portfolio: state.meta.portfolio, events: state.meta.events, payslips: state.meta.payslips, contracts: state.meta.contracts, splitwise: state.meta.splitwise, statements: state.meta.statements, ui: state.meta.ui },
   };
   const name = `finanze-backup-${new Date().toISOString().slice(0, 10)}.json`;
   const file = new File([JSON.stringify(data)], name, { type: 'application/json' });

@@ -92,7 +92,6 @@ export const INVEST_DOC_LABELS = {
   'rendiconto-costi': 'rendiconto costi e oneri',
   'valutazione-portafoglio': 'valutazione di coerenza del portafoglio',
   'conferma-titoli': 'conferma di acquisto titoli',
-  'eventi-titoli': 'cedole o plusvalenze',
   'disposizione-investimento': 'disposizione di investimento',
   'conferma-fondi': 'conferma di un fondo o PAC',
   newsletter: 'newsletter',

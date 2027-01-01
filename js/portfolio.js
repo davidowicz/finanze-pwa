@@ -6,7 +6,7 @@
 //  - "Dettaglio deposito amministrato": per ogni strumento codice interno, nome, quote/quantità,
 //    prezzo e controvalore, con l'ISIN nella riga sotto;
 //  - "Movimenti": sottoscrizioni e rimborsi del trimestre (data, quote, prezzo, importo netto).
-import { openPdf, pdfLines } from './intesa-pdf.js';
+import { openPdf, pdfLines, parseItAmount } from './intesa-pdf.js';
 
 const DAY = 86400000;
 const toIso = (d) => { const [dd, mm, yy] = d.split(/[.\s]/); return `${yy}-${mm.padStart(2, '0')}-${dd.padStart(2, '0')}`; };
@@ -84,6 +84,50 @@ export async function parseRendicontoTitoli(data, pdfjsLib) {
   const inv = r2(report.movements.filter((x) => x.dir === 'in').reduce((a, x) => a + x.amount, 0));
   report.movementsOk = report.investedDeclared == null || Math.abs(inv - report.investedDeclared) < 0.05;
   return report;
+}
+
+// "Cedole, dividendi, proventi e/o capitale": cosa è stato accreditato sul conto, strumento per strumento.
+// Il totale stampato fa da controllo.
+export async function parseEventiTitoli(doc) {
+  const items = [], totals = [];
+  let cur = null, m;
+  for (const { text } of await pdfLines(doc)) {
+    if ((m = text.match(/Codice interno: (\d+) Titolo: (.+?) ISIN: ([A-Z]{2}[A-Z0-9]{9}\d)/))) cur = { code: m[1], name: m[2].trim(), isin: m[3] };
+    else if (cur && (m = text.match(/Data Pagamento: (\d{2}\.\d{2}\.\d{4})/))) cur.date = toIso(m[1]);
+    else if (cur && (m = text.match(/^(\S+).* da regolare in conto ([\d.]+,\d{2}) EUR/))) { items.push({ ...cur, what: m[1].toLowerCase(), amount: parseItAmount([m[2]]) }); }
+    else if ((m = text.match(/Totale .+? con valuta (\d{2}\.\d{2}\.\d{4}) ([\d.]+,\d{2}) EUR/))) totals.push({ date: toIso(m[1]), amount: parseItAmount([m[2]]) });
+  }
+  if (!items.length || !totals.length) throw new Error('non trovo gli importi accreditati.');
+  const total = r2(totals.reduce((a, x) => a + x.amount, 0));
+  for (const x of items) x.date = x.date || totals[0].date;
+  return { date: totals[0].date, total, items, balanced: Math.abs(items.reduce((a, x) => a + x.amount, 0) - total) < 0.005 };
+}
+export const eventKey = (e) => `${e.date}|${e.items.map((x) => `${x.isin}:${x.amount}`).sort().join('|')}`;
+
+/**
+ * Cedole e plusvalenze incassate: dai documenti di Intesa e dai movimenti del conto, contate una volta sola.
+ * Un documento vale anche prima che arrivi l'estratto conto con il suo accredito. Il capitale rimborsato non è un guadagno.
+ */
+export function investIncome(events, txs) {
+  const last = txs.reduce((a, t) => (t.date > a ? t.date : a), '');
+  const credits = txs.filter((t) => t.amount > 0 && t.category === 'Cedole e dividendi');
+  const used = new Set();
+  const docs = Object.values(events || {}).sort((a, b) => (a.date < b.date ? -1 : 1)).map((e) => {
+    const near = (t) => t.amount > 0 && !used.has(t.id) && Math.abs(Date.parse(t.date) - Date.parse(e.date)) <= 7 * DAY;
+    const pick = (amount, not = []) => txs.find((t) => near(t) && !not.includes(t) && Math.abs(t.amount - amount) < 0.005);
+    // Un accredito unico, uno per strumento, oppure (se la banca ha trattenuto le tasse) quelli già nella categoria giusta.
+    let found = [pick(e.total)].filter(Boolean);
+    if (!found.length) { for (const x of e.items) { const t = pick(x.amount, found); if (t) found.push(t); } if (found.length < e.items.length) found = []; }
+    if (!found.length) { found = credits.filter(near); if (found.reduce((a, t) => a + t.amount, 0) > e.total) found = []; }
+    found.forEach((t) => used.add(t.id));
+    const gains = e.items.filter((x) => !/^(capitale|rimborso)/.test(x.what));
+    const gross = r2(gains.reduce((a, x) => a + x.amount, 0));
+    const onAccount = found.length ? r2(found.reduce((a, t) => a + t.amount, 0)) : null;
+    return { ...e, gains, onAccount, amount: gross && onAccount != null && gains.length === e.items.length ? onAccount : gross,
+      status: found.length ? 'bank' : last >= e.date ? 'missing' : 'waiting' };
+  }).filter((e) => e.gains.length);
+  const others = credits.filter((t) => !used.has(t.id));
+  return { docs, others, last, total: r2(docs.reduce((a, e) => a + e.amount, 0) + others.reduce((a, t) => a + t.amount, 0)) };
 }
 
 // Chiave di un movimento: lo stesso movimento può comparire in due rendiconti scaricati due volte.

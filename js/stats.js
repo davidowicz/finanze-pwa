@@ -284,7 +284,8 @@ export function investStats(txs, from, to) {
     row.byCat[t.category] = (row.byCat[t.category] || 0) - t.amount;
     byYear.set(y, row);
   }
-  // Piani di accumulo: versamenti con la stessa causale (numeri e date tolti) ripetuti almeno 3 volte.
+  // Un piano si riconosce su tutto lo storico: poche rate nel periodo scelto non lo trasformano in versamenti una tantum.
+  const keys = recurringPlanKeys(txs);
   const groups = new Map();
   for (const t of sel) {
     if (t.amount >= 0 || t.category !== 'PAC e fondi') continue;
@@ -293,7 +294,7 @@ export function investStats(txs, from, to) {
     g.items.push(t);
     groups.set(k, g);
   }
-  const plans = [...groups.values()].filter((g) => g.items.length >= 3).map((g) => {
+  const plans = [...groups.values()].filter((g) => keys.has(g.key)).map((g) => {
     const items = g.items.slice().sort((a, b) => (a.date < b.date ? -1 : 1));
     const amounts = items.map((t) => -t.amount).sort((a, b) => a - b);
     return {
@@ -306,7 +307,7 @@ export function investStats(txs, from, to) {
       total: amounts.reduce((s, v) => s + v, 0),
     };
   }).sort((a, b) => b.total - a.total);
-  const oneOff = sel.filter((t) => t.amount < 0 && !plans.some((p) => p.key === planKey(t)))
+  const oneOff = sel.filter((t) => t.amount < 0 && !isRecurringInvestment(t, keys))
     .sort((a, b) => a.amount - b.amount);
   const totalOut = sel.filter((t) => t.amount < 0).reduce((s, t) => s - t.amount, 0);
   const totalBack = sel.filter((t) => t.amount > 0).reduce((s, t) => s + t.amount, 0);
