@@ -24,6 +24,7 @@ const PATHS = {
   home: 'M3 11l9-7 9 7M5 10v10h14V10M10 20v-6h4v6', list: 'M4 7h16M4 12h16M4 17h10', grid: 'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z',
   doc: 'M6 3h8l4 4v14H6zM14 3v4h4M9 12h6M9 16h6', casa: 'M4 11l8-6 8 6v9H4zM10 20v-5h4v5', viaggi: 'M3 13l18-8-6 16-3-7zM12 14l9-9',
   lavoro: 'M4 8h16v11H4zM9 8V5h6v3M4 13h16', investimenti: 'M4 19V5M4 19h16M8 15l4-4 3 3 5-6', risparmi: 'M12 3a9 9 0 1 0 9 9h-9zM16 3.5A9 9 0 0 1 20.5 8H16z',
+  patrimonio: 'M12 3l9 5-9 5-9-5zM3 12l9 5 9-5M3 16l9 5 9-5',
   settings: 'M4 7h10M18 7h2M4 17h2M10 17h10M14 7a2 2 0 1 0 4 0a2 2 0 1 0-4 0M6 17a2 2 0 1 0 4 0a2 2 0 1 0-4 0',
   search: 'M11 4a7 7 0 1 0 0 14a7 7 0 0 0 0-14zM16 16l4 4', up: 'M12 16V5M7 10l5-5 5 5M5 20h14', right: 'M9 5l7 7-7 7', left: 'M15 5l-7 7 7 7', down: 'M5 9l7 7 7-7', upward: 'M5 15l7-7 7 7',
   bank: 'M4 10l8-6 8 6zM6 10v8M10 10v8M14 10v8M18 10v8M4 20h16', plus: 'M12 5v14M5 12h14', close: 'M6 6l12 12M18 6L6 18', check: 'M5 12l5 5 9-11',

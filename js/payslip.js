@@ -101,7 +101,7 @@ export function periodFromName(name) {
 
 // ---------- Importi ----------
 // Da alzare quando il lettore impara un formato nuovo: alla sincronizzazione successiva le buste paga vengono rilette.
-export const READER = 3;
+export const READER = 4;
 const AMOUNT = /^-?\d{1,3}(?:\.\d{3})*,\d{2}-?$/;
 const num = (s) => { const v = Number(s.replace(/-/g, '').replace(/\./g, '').replace(',', '.')); return s.includes('-') ? -v : v; };
 const r2 = (v) => Math.round(v * 100) / 100 + 0; // + 0: niente "-0"
@@ -161,11 +161,26 @@ function zucchetti(lines) {
     pensionEmployer: sum((i) => i.side === 'azienda' && fund(i)), // Fon.Te., quota dell'azienda
     tfrFund: info.tfrFund || 0, tfrCompany: info.tfrCompany || 0, net,
   };
+  const tfrLeft = tfrBox(rest);
+  if (tfrLeft != null) out.tfrBalance = tfrLeft;
   if (baseWord) out.base = r2(num(baseWord.text));
   if (ccnl) out.ccnl = ccnl;
   out.other = r2(out.gross - out.inps - out.tax - out.pension - net); // fondo sanitario, iscrizioni, arrotondamenti
   out.balanced = Math.abs(sum(C) - totC) < 0.005 && Math.abs(sum(T) - totT) < 0.005 && Math.abs(totC - totT - net) < 1;
   return out;
+}
+
+// Riquadro "T.F.R." dei progressivi: quanto TFR è rimasto in azienda fino a questo mese, anni precedenti compresi.
+// "Imp.rival." è una base di calcolo e non si somma. Gli importi sono allineati al bordo destro della loro etichetta.
+// Un riquadro vuoto (primo mese, mensilità aggiuntive) non dice niente: null.
+function tfrBox(lines) {
+  const i = lines.findIndex((l) => /F\.do 31\/12.*Quota anno.*TFR a fondi/.test(l.text));
+  if (i < 0) return null;
+  const head = lines[i], right = (re) => head.words.find((w) => re.test(w.text))?.x1;
+  const cols = [[right(/^31\/12$/), 1], [right(/^Rivalutaz/), 1], [right(/^anno$/), 1], [right(/^fondi$/), -1], [right(/^Anticipi$/), -1]];
+  const found = lines.slice(i + 1).filter((l) => l.top < head.top + 16).flatMap((l) => l.words).filter((w) => AMOUNT.test(w.text))
+    .map((w) => ({ v: num(w.text), sign: cols.find(([x]) => x != null && Math.abs(w.x1 - x) < 12)?.[1] || 0 })).filter((x) => x.sign);
+  return found.length ? r2(found.reduce((a, x) => a + x.sign * x.v, 0)) : null;
 }
 
 const amountsIn = (l) => l.words.filter((w) => AMOUNT.test(w.text)).map((w) => ({ x: w.x0, end: w.x1, v: num(w.text) }));

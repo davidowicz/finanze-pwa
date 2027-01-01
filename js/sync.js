@@ -19,7 +19,7 @@ const time = (x) => x?.updatedAt || x?.createdAt || '';
 const isMap = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
 
 // ---------- Dall'archivio del dispositivo al file e ritorno ----------
-const MAPS = ['portfolio', 'events', 'issued', 'payslips', 'statements', 'contracts', 'reminders'];
+const MAPS = ['portfolio', 'events', 'issued', 'payslips', 'statements', 'contracts', 'reminders', 'values'];
 const MARKS = ['files', 'sorted', 'slips', 'events', 'dates', 'split']; // documenti di Drive già letti, per ID del file
 export const META_KEYS = ['customCategories', ...MAPS, 'splitwise', 'ui', 'historyCutoff', 'drive'];
 const byKey = (list, key) => Object.fromEntries((list || []).map((x) => [x[key], x]));
@@ -155,7 +155,7 @@ const SETTINGS = { ui: newest, historyCutoff: (l, r) => (l > r ? l : r), lastSyn
 // Dati letti dai documenti, senza data di modifica: vale la lettura più ricca.
 const richer = (l, r) => (canon(l).length > canon(r).length ? l : r);
 const BOTH = {
-  tx: (l, r) => joinTx(r, l), rules: newest, phases: newest, contracts: newest, groups: joinGroup, categories: (l, r) => r,
+  tx: (l, r) => joinTx(r, l), rules: newest, phases: newest, contracts: newest, values: newest, groups: joinGroup, categories: (l, r) => r,
   reminders: (l, r) => (isOn(r) || !isOn(l) ? r : l), marks: () => undefined, // letture diverse dello stesso file: si rilegge
   settings: (l, r, b, k) => (SETTINGS[k] ? SETTINGS[k](l, r, b) : r),
 };

@@ -2,6 +2,7 @@ import * as db from './db.js';
 import { parseIntesaWorkbook, suggestKeyword, normText } from './intesa.js';
 import { parseIntesaPdf, openPdf, pdfLines, detectPdfType, INVEST_DOC_LABELS } from './intesa-pdf.js';
 import { parseRendicontoTitoli, portfolioStats, parseEventiTitoli, eventKey, investIncome } from './portfolio.js';
+import { netWorth, PARTS } from './networth.js';
 import { driveTarget, finalName, pretty as fundName } from './docnames.js';
 import { payslipPeriod, payslipTarget, isArchivedPayslip, periodFromName, payslipAmounts, payslipEmployer, employerFolder, matchesEmployer, payslipKey, payslipRows, sameSlipEmployer, certificateYear, READER, monthName, validMonth, PAYSLIP_KINDS } from './payslip.js';
 import { MANAGED, stamp, maybeMisplaced, sortPlan } from './sorting.js';
@@ -68,6 +69,7 @@ async function load() {
     events: await db.getMeta('events', {}), // cedole e plusvalenze accreditate
     payslips: await db.getMeta('payslips', {}),
     contracts: await db.getMeta('contracts', {}),
+    values: await db.getMeta('values', {}), // quanto vale una voce del patrimonio, scritto a mano: 'voce|data'
     notify: await db.getMeta('notify', {}),
     issued: await db.getMeta('issued', {}), // data di emissione e periodo di ogni documento letto
     reminders: await db.getMeta('reminders', {}),
@@ -176,6 +178,7 @@ const series = () => memo('series', () => { const { from, to } = periodRange(); 
 const homeAndTrips = () => memo('places', () => { const { from, to } = periodRange(); return houseAndTrips(splitData(), from, to); });
 const portfolio = () => memo('portfolio', () => portfolioStats(state.meta.portfolio, state.txs, income()));
 const income = () => memo('income', () => investIncome(state.meta.events, state.txs));
+const worth = () => memo('worth', () => netWorth({ txs: state.txs, statements: state.meta.statements, pf: portfolio(), events: state.meta.events, payslips: state.meta.payslips, values: state.meta.values }));
 const slips = () => memo('slips', () => { const { from, to } = periodRange(); return payslipsIn(from, to); });
 const uncategorized = () => memo('uncat', () => state.stat.filter((t) => !t.category && !t.virtual));
 // Ricorrenze e previsione guardano tutto lo storico del conto, non il periodo scelto.
@@ -193,6 +196,8 @@ const toCheck = () => memo('check', () => investCandidates(state.txs));
 // Ogni sezione risponde a una domanda. Per aggiungerne una basta una riga qui: compare da sola nel menu, nella
 // pagina Sezioni e, con brief(), tra i riquadri della Home. brief: { value, sub, line? }; line è il testo in Sezioni.
 const SECTIONS = [
+  { id: 'patrimonio', name: 'Patrimonio', about: 'Quanto hai in tutto, tra conto, investimenti, TFR e fondo pensione', draw: renderWorth,
+    brief: () => { const { last } = worthIn(); return last ? { value: euro(last.total), sub: `a ${monthLabel(last.month)}`, line: `${euro(last.total)} a ${monthLabel(last.month)}` } : { value: '–', sub: 'nessun saldo', line: 'Serve almeno un estratto conto' }; } },
   { id: 'risparmi', name: 'Risparmi', about: 'Quanto ti resta, e in quale fase della vita hai risparmiato di più', draw: renderSavings, inHome: false,
     brief: () => { const s = totals(); return { value: pct(s.rate), sub: `${euro(s.workSavings / (s.months || 1))} al mese`, line: s.rate == null ? 'Nessuno stipendio nel periodo' : `${pct(s.rate)} ${inThePeriod()}` }; } },
   { id: 'casa', name: 'Casa', about: 'Quanto ti costa vivere qui ogni mese', draw: renderHouse,
@@ -1282,13 +1287,114 @@ function portfolioCheck(pf) {
           h('td', { class: 'num' }, `${m.dir === 'out' ? '−' : ''}${euro(m.amount, 2)}`), h('td', { class: m.link?.type === 'missing' ? 'warn' : '' }, linkText(m)))))))));
 }
 
+// ---------- Patrimonio ----------
+const WORTH_COLOR = Object.fromEntries(PARTS.map((p, i) => [p.id, `var(--k-worth-${i + 1})`]));
+// I mesi del periodo scelto; `before` è il mese da cui si misura quanto è cresciuto.
+function worthIn() {
+  const w = worth(), { from, to } = periodRange(), all = w?.points || [];
+  // Il periodo più recente arriva fino all'ultimo dato, anche se buste paga o valori scritti a mano vanno oltre i movimenti.
+  const open = !to || to >= dataBounds(state.txs).max;
+  const points = all.filter((p) => (!from || p.month >= from.slice(0, 7)) && (open || p.month <= to.slice(0, 7)));
+  return { ...w, all, points, last: points.at(-1), before: points.length ? all[all.indexOf(points[0]) - 1] : null };
+}
+const worthDay = (p) => { const t = new Date().toISOString().slice(0, 10); return longDate(p.date < t ? p.date : t); };
+
+// Da dove viene la cifra di una voce e a quando risale.
+function worthText(id, p) {
+  const extras = (v, text) => (Math.abs(v || 0) > 0.5 ? text(euro(Math.abs(v))) : '');
+  if (id === 'conto') return p.gap ? `Fermo al ${fmtDate(p.asOf)}: manca un estratto conto` : `Saldo al ${fmtDate(p.asOf)}`;
+  if (id === 'investimenti') return (p.kind === 'valore' ? `Valore al ${fmtDate(p.asOf)}` : 'Quanto hai versato, non il valore')
+    + (p.kind === 'valore' ? extras(p.pending, (v) => `, ${p.pending > 0 ? 'più' : 'meno'} ${v} ${p.pending > 0 ? 'versati' : 'rientrati'} dopo`) : '') + extras(p.unpaid, (v) => `. ${v} non ancora passati dal conto: tolti per non contarli due volte`);
+  if (id === 'tfr') return p.list.length ? `${p.kind === 'valore' ? 'Maturato' : 'Somma delle buste paga lette'} a ${monthName(p.asOf.slice(0, 7))}, lordo` : 'Nessun lavoro in corso';
+  if (p.typed) return `Valore scritto da te, al ${fmtDate(p.asOf)}${extras(p.added, (v) => `, ${p.added > 0 ? 'più' : 'meno'} ${v} ${p.added > 0 ? 'versati' : 'rientrati'} dopo`)}`;
+  return id === 'fondo' ? `Versati fino a ${monthName(p.asOf.slice(0, 7))}, non il valore` : 'Quanto hai versato ad altri conti o broker, non il valore';
+}
+
+function renderWorth(main) {
+  const w = worthIn(), { points, last, before } = w, wide = isWide();
+  if (!last) {
+    main.append(card('', title(w.all.length ? `Nessun dato ${inThePeriod()}` : 'Manca un saldo di partenza'), h('p', { class: 'muted' }, w.all.length ? 'Scegli un altro periodo.' : 'Il saldo del conto si legge dagli estratti conto in PDF: l\'Excel dei movimenti non lo riporta.'),
+      w.all.length ? null : h('div', { class: 'btn-row' }, h('button', { class: 'btn soft', onclick: () => go('documenti') }, 'Vai a Documenti'))));
+    return;
+  }
+  const first = before || points[0], grown = last.total - first.total, free = last.total - last.later;
+  const used = PARTS.filter((x) => points.some((p) => p.parts[x.id]?.value)), value = (p, id) => p.parts[id]?.value || 0;
+  const noReport = (p) => w.missing.some((g) => g.type === 'rendiconto' && p.date >= g.from && p.date < g.to), faded = points.map((p) => p.partial || noReport(p));
+  main.append(cols('c12', lead(euro(last.total), [`al ${worthDay(last)}`, first === last ? '' : [', ', h('strong', { class: goodBad(Math.round(grown)) }, signed(grown)), ` da ${monthLabel(first.month)}`]],
+    last.later ? field('Disponibile', euro(free)) : null, last.later ? field('Per il futuro, al lordo delle tasse', euro(last.later)) : null),
+  card('main-chart', title('Come è cambiato', legend(used.map((x) => ({ name: x.name, color: WORTH_COLOR[x.id] })))),
+    chart((box) => lineChart(box, { months: points.map((p) => p.month), stack: true, faded, height: wide ? 280 : 220, label: 'Patrimonio a fine mese, voce per voce', series: used.map((x) => ({ name: x.name, color: WORTH_COLOR[x.id], values: points.map((p) => value(p, x.id)) })),
+      extraTip: (i) => [{ name: 'in tutto', value: euro(points[i].total) }, ...(faded[i] ? [{ name: 'mancano documenti', value: 'Incompleto' }] : [])] })),
+    faded.some(Boolean) ? source('Nei mesi più chiari manca un documento: vale l\'ultimo dato conosciuto.') : null)));
+
+  const rows = PARTS.filter((x) => last.parts[x.id]).map((x) => {
+    const p = last.parts[x.id], editable = x.id === 'fondo' || x.id === 'altrove';
+    return h('div', { class: 'row' }, h('span', { class: 'hold-dot' }, h('span', { class: 'legend-key', style: `background:${WORTH_COLOR[x.id]}` })),
+      h('span', { class: 'row-main' }, h('span', { class: 'row-name' }, x.name), h('span', { class: `row-sub ${p.gap ? 'warn' : ''}` }, worthText(x.id, p)),
+        x.id === 'conto' && p.list.length > 1 ? p.list.map((a) => h('span', { class: 'row-sub' }, `${a.name || bankOf({}).name}: ${euro(a.value)} al ${fmtDate(a.asOf)}`)) : null,
+        (p.gone || []).map((j) => h('span', { class: 'row-sub' }, `${cap(employerFolder(j.name)) || 'Lavoro precedente'}: ${euro(j.value)} non contati, il lavoro è finito`)),
+        editable ? link(p.typed ? 'Aggiorna il valore' : 'Scrivi quanto vale', () => valueDialog(x, p)) : null),
+      h('span', { class: 'row-end' }, h('span', { class: 'row-value' }, euro(p.value)), h('span', { class: 'row-sub' }, pct(last.total > 0 ? p.value / last.total : null))));
+  });
+  const absent = PARTS.filter((x) => (x.id === 'altrove' || x.id === 'fondo') && !last.parts[x.id]);
+  main.append(cols('c32', card('', title('Di cosa è fatto'), splitBar(used.map((x) => ({ value: value(last, x.id), color: WORTH_COLOR[x.id] }))), h('div', { class: 'rows' }, ...rows),
+    absent.length ? h('div', { class: 'btn-row' }, ...absent.map((x) => h('button', { class: 'btn soft small', onclick: () => valueDialog(x, {}) }, icon('plus', 16), x.name))) : null,
+    note('Ogni voce usa l\'ultimo documento che la riguarda. Un versamento uscito dal conto passa negli investimenti e non si conta due volte; il TFR che va al fondo pensione sta solo nel fondo. TFR e fondo sono al lordo: le tasse si pagano quando li ritiri. Case, auto, debiti e mutui non ci sono.', 'Come si calcola')),
+  worthGaps(w, last)));
+  main.append(extra('Mese per mese', h('div', { class: 'table-wrap' }, h('table', { class: 'table' }, h('thead', {}, h('tr', {}, h('th', {}, 'Mese'), ...used.map((x) => h('th', { class: 'num' }, x.name)), h('th', { class: 'num' }, 'Totale'))),
+    h('tbody', {}, ...points.map((p, i) => h('tr', {}, h('td', {}, cap(monthLabel(p.month)), faded[i] ? h('div', { class: 'muted small' }, 'incompleto') : null), ...used.map((x) => h('td', { class: 'num' }, p.parts[x.id] ? euro(value(p, x.id)) : '–')), h('td', { class: 'num' }, euro(p.total)))).reverse())))));
+}
+
+// Periodi senza documento e voci ferme: cosa caricare per avere la cifra giusta.
+function worthGaps(w, last) {
+  const items = w.missing.filter((g) => g.from <= last.date).map((g) => (g.type === 'busta' ? [`${g.months.length === 1 ? 'Busta paga' : 'Buste paga'}${g.name ? ` di ${cap(employerFolder(g.name))}` : ''}`, g.months.map(monthLabel).join(', ')]
+    : [g.type === 'estratto' ? `Estratto conto${g.name ? ` ${g.name}` : ''}` : 'Rendiconto titoli', `dal ${fmtDate(g.from)} al ${fmtDate(g.to)}`]));
+  const { conto, investimenti: inv } = last.parts;
+  if (last.partial && !conto.gap) items.push(['Il conto è più indietro', `Saldo al ${fmtDate(conto.asOf)}: stipendi e spese dopo quel giorno non ci sono ancora`]);
+  if (inv?.kind === 'valore' && Date.parse(last.date) - Date.parse(inv.asOf) > 100 * 86400000) items.push(['Gli investimenti sono più indietro', `Ultimo rendiconto al ${fmtDate(inv.asOf)}`]);
+  const docs = items.length, big = toCheck().filter((t) => t.date <= last.date).length, moved = w.moved(last.date);
+  if (moved > 100 && !last.parts.altrove?.typed) items.push(['Soldi su un altro tuo conto?', `${euro(moved)} usciti come “Trasferimenti interni” non sono contati. Se ci sono ancora, scrivi il valore di quel conto`]);
+  const early = w.firstReport && w.points[0].date < w.firstReport && w.points[0].parts.investimenti;
+  return card('', title('Cosa manca'), items.length ? h('div', { class: 'rows' }, ...items.map(([name, sub]) => row({ look: ['doc', 'warn'], name, sub, value: '' }))) : h('p', { class: 'muted' }, 'Nessun periodo scoperto tra i documenti caricati.'),
+    big ? notice(big === 1 ? 'Un bonifico grande da controllare: se era un investimento, qui manca' : `${big} bonifici grandi da controllare: se erano investimenti, qui mancano`, () => { go('investimenti'); document.getElementById('invest-check')?.scrollIntoView(); }) : null,
+    early ? h('p', { class: 'muted small' }, `Prima del ${fmtDate(w.firstReport)} non c'è un rendiconto titoli: gli investimenti valgono quanto avevi versato dal conto.`) : null,
+    docs ? h('div', { class: 'btn-row' }, h('button', { class: 'btn soft', onclick: () => go('documenti') }, 'Vai a Documenti')) : null);
+}
+
+// Nessun documento dice quanto vale questa voce: lo scrive la persona, con la data. Ogni valore resta nello storico.
+function valueDialog(part, p) {
+  const amount = h('input', { class: 'input', inputmode: 'decimal', placeholder: 'es. 1.250,00' }), day = h('input', { class: 'input', type: 'date', value: new Date().toISOString().slice(0, 10), max: new Date().toISOString().slice(0, 10) });
+  const save = async (values) => { state.meta.values = values; await db.setMeta('values', values); render(); toast('Salvato.'); return true; };
+  openDialog(part.name, h('div', { class: 'form' },
+    h('p', { class: 'muted small' }, part.id === 'fondo' ? 'Lo trovi nell\'area riservata del tuo fondo, come “posizione individuale”. I versamenti delle buste paga successive si aggiungono da soli.' : 'Somma di quello che hai su altri conti e broker. I bonifici successivi si aggiungono da soli.'),
+    h('label', {}, 'Quanto vale, €', amount), h('label', {}, 'In che data', day)),
+  async () => {
+    const value = readNumber(amount.value);
+    if (value == null || Number.isNaN(value)) { toast('Scrivi un importo, per esempio 1.250,00.'); return false; }
+    if (!day.value || day.value > day.max) { toast('Scegli una data fino a oggi.'); return false; }
+    return save({ ...state.meta.values, [`${part.id}|${day.value}`]: { part: part.id, date: day.value, value, updatedAt: new Date().toISOString() } });
+  }, p.typed ? async () => {
+    if (!confirm(`Eliminare il valore del ${fmtDate(p.typed.date)}?`)) return false;
+    const { [`${part.id}|${p.typed.date}`]: _old, ...rest } = state.meta.values;
+    return save(rest);
+  } : null);
+}
+
+// Numero scritto a mano, all'italiana: null se vuoto, NaN se non si capisce.
+function readNumber(text, k = 1) {
+  const s = text.trim().replace(/\s|€|%/g, '');
+  if (!s) return null;
+  const v = Number(s.includes(',') ? s.replace(/\./g, '').replace(',', '.') : s.replace(/\.(?=\d{3}(\D|$))/g, ''));
+  return Number.isFinite(v) && v >= 0 ? v / k : NaN;
+}
+
 // Correzione dei dati di un lavoro, o una nuova offerta. Si salvano solo i valori cambiati: gli altri
 // continuano a seguire le buste paga.
 function contractDialog(j) {
   const offer = !j || j.source === 'offerta';
   const c = j?.contract || { regime: 'dipendente', months: 13, inps: 0.0919, pension: 0, pensionEmployer: 0, tfr: 0.0691, local: LOCAL_TAX };
   const show = (v, k = 1) => (v == null ? '' : String(Math.round(v * k * 100) / 100).replace('.', ','));
-  const read = (el, k = 1) => { const s = el.value.trim().replace(/\s|€|%/g, ''); if (!s) return null; const v = Number(s.includes(',') ? s.replace(/\./g, '').replace(',', '.') : s.replace(/\.(?=\d{3}(\D|$))/g, '')); return Number.isFinite(v) && v >= 0 ? v / k : NaN; };
+  const read = (el, k = 1) => readNumber(el.value, k);
   const input = (v, k) => h('input', { class: 'input', inputmode: 'decimal', value: show(v, k) });
   const name = h('input', { class: 'input', value: j?.name || '', placeholder: 'es. Offerta azienda X' });
   const regime = h('select', { class: 'select' }, ...Object.entries(REGIMES).map(([k, l]) => h('option', { value: k, selected: k === c.regime }, l)));
@@ -2468,6 +2574,7 @@ async function importJson(file) {
     if (data.meta?.ui && (data.meta.ui.updatedAt || '') > (state.meta.ui.updatedAt || '')) { state.meta.ui = data.meta.ui; await db.setMeta('ui', data.meta.ui); }
     if (data.meta?.events) { state.meta.events = { ...data.meta.events, ...state.meta.events }; await db.setMeta('events', state.meta.events); }
     if (data.meta?.payslips) { state.meta.payslips = { ...data.meta.payslips, ...state.meta.payslips }; await db.setMeta('payslips', state.meta.payslips); }
+    if (data.meta?.values) { state.meta.values = { ...data.meta.values, ...state.meta.values }; await db.setMeta('values', state.meta.values); }
     if (data.meta?.issued) { state.meta.issued = { ...data.meta.issued, ...state.meta.issued }; await db.setMeta('issued', state.meta.issued); }
     if (data.meta?.reminders) { state.meta.reminders = { ...data.meta.reminders, ...state.meta.reminders }; await db.setMeta('reminders', state.meta.reminders); }
     if (data.meta?.statements) { state.meta.statements = { ...data.meta.statements, ...state.meta.statements }; await db.setMeta('statements', state.meta.statements); }
@@ -2482,7 +2589,7 @@ async function importJson(file) {
   }
 }
 
-const BACKUP_META = ['historyCutoff', 'customCategories', 'portfolio', 'events', 'issued', 'reminders', 'payslips', 'contracts', 'splitwise', 'statements', 'ui'];
+const BACKUP_META = ['historyCutoff', 'customCategories', 'portfolio', 'events', 'issued', 'reminders', 'payslips', 'contracts', 'values', 'splitwise', 'statements', 'ui'];
 const backupOf = ({ tx, rules, phases, meta }) => ({ app: APP_ID, version: 1, exportedAt: new Date().toISOString(), transactions: tx, rules, phases, meta: Object.fromEntries(BACKUP_META.map((k) => [k, meta[k]])) });
 
 async function shareFile(data, name) {

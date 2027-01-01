@@ -96,7 +96,7 @@ function placeTip(tip, container, x, y) {
 /**
  * Grafico a linee per mese, con fasce di sfondo per le fasi di vita.
  * opts: { months: ['2021-01', ...], series: [{name, color, values, area?, dash?}], bands: [{start, end, label}],
- *         height?, zero? }
+ *         height?, zero?, stack?: le serie si sommano una sull'altra, faded?: [bool] mesi con dati incompleti }
  */
 export function lineChart(container, opts) {
   container.querySelectorAll('svg, .chart-tip').forEach((n) => n.remove());
@@ -105,7 +105,10 @@ export function lineChart(container, opts) {
   const W = Math.max(280, container.clientWidth);
   const H = opts.height || 230;
   const m = { l: 46, r: 8, t: bands.length ? 26 : 12, b: 26 };
-  const all = series.flatMap((s) => s.values).filter((v) => v != null);
+  // In pila ogni serie parte da dove finisce quella sotto; i valori nel riquadro restano i suoi.
+  const base = months.map(() => 0);
+  const shown = opts.stack ? series.map((s) => { const from = base.slice(); s.values.forEach((v, i) => { base[i] += v || 0; }); return { from, to: base.slice() }; }) : series.map((s) => ({ to: s.values }));
+  const all = shown.flatMap((s) => s.to).filter((v) => v != null);
   let lo = Math.min(0, ...all), hi = Math.max(0, ...all);
   const ticks = niceTicks(lo, hi, 4);
   lo = ticks[0]; hi = ticks.at(-1);
@@ -150,7 +153,15 @@ export function lineChart(container, opts) {
   });
 
   // Serie
-  for (const s of series) {
+  if (opts.stack) shown.forEach((s, k) => {
+    const line = (v) => v.map((y, i) => `${X(i)},${Y(y)}`), attrs = { fill: series[k].color, class: 'layer' };
+    if (n === 1) el('rect', { x: X(0) - 20, width: 40, y: Y(Math.max(s.to[0], s.from[0])), height: Math.abs(Y(s.to[0]) - Y(s.from[0])), ...attrs }, svg);
+    else el('path', { d: `M${line(s.to).join('L')}L${line(s.from).reverse().join('L')}Z`, ...attrs }, svg);
+  });
+  // Un velo sui mesi incompleti.
+  const halfStep = n > 1 ? (X(1) - X(0)) / 2 : 20;
+  (opts.faded || []).forEach((f, i) => { if (f) { const x0 = Math.max(m.l, X(i) - halfStep); el('rect', { x: x0, y: m.t, width: Math.min(W - m.r, X(i) + halfStep) - x0, height: H - m.t - m.b, class: 'veil' }, svg); } });
+  for (const s of opts.stack ? [] : series) {
     // Un valore null interrompe la linea (mese senza dati): niente segmenti inventati.
     const runs = [];
     let cur = [];
@@ -177,8 +188,8 @@ export function lineChart(container, opts) {
     cross.setAttribute('x1', X(i)); cross.setAttribute('x2', X(i));
     cross.setAttribute('visibility', 'visible');
     series.forEach((s, k) => {
-      dots[k].setAttribute('cx', X(i)); dots[k].setAttribute('cy', Y(s.values[i] ?? 0));
-      dots[k].setAttribute('visibility', s.values[i] == null ? 'hidden' : 'visible');
+      dots[k].setAttribute('cx', X(i)); dots[k].setAttribute('cy', Y(shown[k].to[i] ?? 0));
+      dots[k].setAttribute('visibility', s.values[i] == null || (opts.stack && !s.values[i]) ? 'hidden' : 'visible');
     });
     const fmt = opts.format || ((v) => euro(v));
     const band = bands.find((b) => months[i] >= b.start.slice(0, 7) && months[i] <= b.end.slice(0, 7));
