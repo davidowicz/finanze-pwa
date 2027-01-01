@@ -1,6 +1,8 @@
 // Sincronizzazione con una cartella di Google Drive: elenca i PDF della cartella e scarica quelli nuovi.
 // Serve un "ID client OAuth" di un tuo progetto Google Cloud (vedi README): il token resta nel browser
-// e dura circa un'ora; i file vengono letti solo in lettura (scope drive.readonly).
+// (IndexedDB, mai nel backup) e dura circa un'ora; i file vengono letti solo in lettura (scope drive.readonly).
+import * as db from './db.js';
+
 const GIS_SRC = 'https://accounts.google.com/gsi/client';
 // Lettura: solo lettura. Scrittura (salvare i PDF nelle cartelle giuste): accesso completo a Drive, chiesto
 // quando tocchi "Salva su Drive" o quando Sincronizza deve riordinare i file. Con drive.file non si può scrivere nelle cartelle create da te.
@@ -33,33 +35,38 @@ export function folderIdFrom(input) {
   return /^[A-Za-z0-9_-]{10,}$/.test(s) ? s : null;
 }
 
-let token = null; // { access_token, expiresAt, write }
+let token = null; // { access_token, expiresAt, write, clientId }
 export const hasValidToken = (write = false) => !!token && Date.now() < token.expiresAt - 60000 && (!write || token.write);
 
-// Va chiamata da un tocco dell'utente: può aprire la finestra di Google.
-export async function authorize(clientId, { silent = false, write = false } = {}) {
-  if (hasValidToken(write)) return token.access_token;
+export async function forgetToken() { token = null; await db.setMeta('driveToken', null); }
+
+// Va chiamata da un tocco dell'utente: può aprire la finestra di Google. Il permesso già dato vale anche dopo aver
+// riaperto l'app, finché non scade. hint = email dell'account già usato: Google non chiede quale scegliere.
+export async function authorize(clientId, { write = false, hint = '' } = {}) {
+  if (!token) token = await db.getMeta('driveToken', null);
+  if (token?.clientId === clientId && hasValidToken(write)) return token.access_token;
   await loadGis();
   return new Promise((resolve, reject) => {
     const client = window.google.accounts.oauth2.initTokenClient({
       client_id: clientId,
       scope: write ? SCOPE_WRITE : SCOPE,
+      ...(hint ? { login_hint: hint } : {}),
       callback: (resp) => {
         if (resp.error) { reject(new Error(resp.error_description || resp.error)); return; }
         const granted = String(resp.scope || '').split(' ');
         if (write && !granted.includes(SCOPE_WRITE)) { reject(new Error('Serve il permesso di scrittura su Drive: riprova e spunta l\'accesso a Drive.')); return; }
-        token = { access_token: resp.access_token, expiresAt: Date.now() + (Number(resp.expires_in) || 3600) * 1000, write: granted.includes(SCOPE_WRITE) };
-        resolve(token.access_token);
+        token = { access_token: resp.access_token, expiresAt: Date.now() + (Number(resp.expires_in) || 3600) * 1000, write: granted.includes(SCOPE_WRITE), clientId };
+        db.setMeta('driveToken', token).catch(() => {}).then(() => resolve(token.access_token));
       },
       error_callback: (err) => reject(new Error(err?.message || err?.type || 'Accesso Google annullato')),
     });
-    client.requestAccessToken({ prompt: silent ? 'none' : '' });
+    client.requestAccessToken({ prompt: hint ? '' : 'select_account' });
   });
 }
 
 async function api(path, accessToken, asBuffer = false, init = {}) {
   const res = await fetch(`${path.startsWith('http') ? '' : API}${path}`, { ...init, headers: { Authorization: `Bearer ${accessToken}`, ...(init.headers || {}) } });
-  if (res.status === 401) { token = null; throw new Error('Accesso Google scaduto: tocca di nuovo Sincronizza.'); }
+  if (res.status === 401) { await forgetToken(); throw new Error('Accesso Google scaduto: tocca di nuovo Sincronizza.'); }
   if (!res.ok) {
     let msg = `${res.status}`;
     try { msg = (await res.json()).error?.message || msg; } catch { /* corpo non JSON */ }
@@ -67,6 +74,9 @@ async function api(path, accessToken, asBuffer = false, init = {}) {
   }
   return asBuffer ? new Uint8Array(await res.arrayBuffer()) : res.json();
 }
+
+// Email dell'account che ha dato il permesso.
+export const accountEmail = async (accessToken) => (await api('/about?fields=user(emailAddress)', accessToken)).user?.emailAddress || '';
 
 // PDF della cartella e delle sue sottocartelle (fino a 3 livelli: es. finanze/estratti conto, finanze/investimenti/rendiconti titoli).
 // Ogni file porta con sé la cartella in cui sta: parentId e path, relativo alla cartella principale.

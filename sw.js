@@ -1,6 +1,6 @@
 // Service worker: tiene in cache i file dell'app così funziona anche offline.
 // I dati non passano di qui: stanno in IndexedDB.
-const VERSION = 'finanze-v24';
+const VERSION = 'finanze-v25';
 importScripts('./js/expected.js'); // globalThis.FinanzeExpected
 const FILES = [
   './', './index.html', './manifest.webmanifest', './css/app.css', './fonts/geist.woff2',
@@ -37,7 +37,7 @@ self.addEventListener('fetch', (e) => {
 });
 
 // Controllo in background (Chrome su Android, app installata): circa una volta al giorno guarda quali documenti
-// dovrebbero essere usciti, tra quelli per cui l'avviso è acceso, e avvisa una volta per documento.
+// dovrebbero essere usciti, tra quelli per cui l'avviso è acceso, e avvisa nel giorno scelto (una volta, o più se hai chiesto di ripetere).
 function readMeta(keys) {
   return new Promise((resolve) => {
     const req = indexedDB.open('finanze');
@@ -67,16 +67,18 @@ function writeMeta(key, value) {
 }
 async function checkDocuments() {
   const meta = await readMeta(['issued', 'reminders', 'notified']);
-  const notified = new Set(meta.notified || []);
-  const due = self.FinanzeExpected.expectedDocs(meta.issued).filter((d) => d.status !== 'prossimo' && meta.reminders?.[d.series] && !notified.has(d.key));
+  const today = new Date().toISOString().slice(0, 10);
+  const { due, sent } = self.FinanzeExpected.toNotify(meta.issued, meta.reminders, meta.notified, today);
   const it = (iso) => iso.split('-').reverse().join('/');
   for (const d of due) {
-    await self.registration.showNotification('Finanze: documento da scaricare', {
-      body: `${d.label} al ${it(d.periodEnd)}: dovrebbe essere uscito (data stimata ${it(d.expectedOn)}). Cercalo nell'Archivio dell'app Intesa e caricalo qui.`, tag: d.key, icon: './icons/icon-192.png', badge: './icons/icon-192.png', data: { url: './#documenti' },
+    const early = d.status === 'prossimo';
+    await self.registration.showNotification(early ? 'Finanze: documento in arrivo' : 'Finanze: documento da scaricare', {
+      body: early ? `${d.label} al ${it(d.periodEnd)}: uscita presunta ${it(d.expectedOn)}.`
+        : `${d.label} al ${it(d.periodEnd)}: dovrebbe essere uscito (data stimata ${it(d.expectedOn)}). Cercalo nell'Archivio dell'app Intesa e caricalo qui.`, tag: d.key, icon: './icons/icon-192.png', badge: './icons/icon-192.png', data: { url: './#documenti' },
     });
-    notified.add(d.key);
+    sent[d.key] = today;
   }
-  if (due.length) await writeMeta('notified', [...notified]);
+  if (due.length) await writeMeta('notified', sent);
 }
 self.addEventListener('periodicsync', (e) => { if (e.tag === 'documenti') e.waitUntil(checkDocuments()); });
 self.addEventListener('notificationclick', (e) => {

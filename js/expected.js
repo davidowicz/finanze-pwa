@@ -74,5 +74,24 @@
     return out.sort((a, b) => (a.expectedOn < b.expectedOn ? -1 : a.expectedOn > b.expectedOn ? 1 : a.label < b.label ? -1 : 1));
   }
 
-  g.FinanzeExpected = { expectedDocs };
+  // Preferenza per una serie in meta.reminders: true/false oppure { on, days, again }. on assente = l'app lo propone.
+  //   days: giorni dall'uscita presunta (negativi = prima); again: ogni quanti giorni ripetere finché il documento manca (0 = mai).
+  function reminderPref(reminders, series) {
+    const v = reminders?.[series];
+    return { on: undefined, days: 0, again: 0, ...(typeof v === 'object' && v ? v : { on: v }) };
+  }
+  const reminderDate = (doc, pref) => addDays(doc.expectedOn, pref.days);
+
+  // Documenti da notificare oggi. notified: { [key]: data dell'ultimo avviso } (fino alla v24 un elenco di chiavi).
+  function toNotify(issued, reminders, notified, today = new Date().toISOString().slice(0, 10)) {
+    const sent = Array.isArray(notified) ? Object.fromEntries(notified.map((k) => [k, ''])) : notified || {};
+    const due = expectedDocs(issued, today).filter((d) => {
+      const p = reminderPref(reminders, d.series);
+      if (p.on !== true || today < reminderDate(d, p)) return false;
+      return !(d.key in sent) || (p.again > 0 && (!sent[d.key] || days(sent[d.key], today) >= p.again));
+    });
+    return { due, sent };
+  }
+
+  g.FinanzeExpected = { expectedDocs, reminderPref, reminderDate, toNotify };
 })(typeof self !== 'undefined' ? self : globalThis);

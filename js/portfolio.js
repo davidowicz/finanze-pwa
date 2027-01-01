@@ -140,8 +140,9 @@ const isInvestmentTx = (t) => /FONDI COMUNI|FONDO SOTTOSCRITTO|SOTTOSCRIZIONE|TI
  * Mette insieme i rendiconti e li collega ai movimenti del conto.
  * @param {object} reports  { [periodEnd]: report }
  * @param {Array} txs       movimenti del conto
+ * @param {object} income   cedole e plusvalenze da investIncome: entrano nel guadagno
  */
-export function portfolioStats(reports, txs) {
+export function portfolioStats(reports, txs, income = null) {
   const list = Object.values(reports || {}).sort((a, b) => (a.periodEnd < b.periodEnd ? -1 : 1));
   if (!list.length) return null;
   const latest = list.at(-1);
@@ -215,20 +216,34 @@ export function portfolioStats(reports, txs) {
   // Sottoscrizioni nel conto successive all'ultimo rendiconto: arriveranno nel prossimo.
   const after = bank.filter((t) => t.date > latest.periodEnd && t.amount < 0 && !used.has(t.id));
 
+  // Cedole e plusvalenze incassate, per strumento. Se sul conto è arrivato meno del lordo (tasse) la differenza si divide
+  // in proporzione. Gli accrediti senza documento non dicono da quale strumento vengono: restano a parte.
+  const paidOut = new Map(), loose = (income?.others || []).map((t) => ({ date: t.date, what: 'accredito', amount: t.amount }));
+  for (const e of income?.docs || []) {
+    const gross = e.gains.reduce((a, x) => a + x.amount, 0);
+    for (const x of e.gains) {
+      const key = instr.has(x.isin) ? x.isin : byCode.get(x.code), c = { date: x.date, what: x.what, name: x.name, amount: gross ? x.amount * e.amount / gross : 0 };
+      if (key) paidOut.set(key, [...(paidOut.get(key) || []), c]); else loose.push(c);
+    }
+  }
+  const sumOf = (list) => list.reduce((a, x) => a + x.amount, 0);
+  const incomeOf = (key) => { const coupons = (paidOut.get(key) || []).sort((a, b) => (a.date < b.date ? 1 : -1)); return { coupons, income: r2(sumOf(coupons)) }; };
+  const allIncome = [...[...paidOut.values()].flat(), ...loose], incomeTotal = r2(sumOf(allIncome));
+
   // Versato netto per strumento e totale; valore attuale dall'ultimo rendiconto.
   const net = (key, until = '9999') => moves.filter((x) => (!key || x.key === key) && x.date <= until)
     .reduce((a, x) => a + (x.dir === 'in' ? x.amount : -x.amount), 0);
   const holdings = latest.holdings.map((x) => {
     const k = instrKey(x);
-    const paid = r2(net(k));
-    return { ...instr.get(k), qty: x.qty, price: x.price, value: x.value, paid, gain: r2(x.value - paid) };
+    const paid = r2(net(k)), got = incomeOf(k);
+    return { ...instr.get(k), ...got, qty: x.qty, price: x.price, value: x.value, paid, gain: r2(x.value - paid + got.income) };
   });
   // Strumenti chiusi: versato netto diverso da zero ma non più in portafoglio (es. switch completati).
   const closed = [...instr.values()].filter((i) => !holdings.some((x) => x.key === i.key))
-    .map((i) => ({ ...i, paid: r2(net(i.key)) }));
+    .map((i) => ({ ...i, ...incomeOf(i.key), paid: r2(net(i.key)) }));
   const paid = r2(net());
   const value = latest.total;
-  const series = list.map((r) => ({ date: r.periodEnd, value: r.total, paid: r2(net(null, r.periodEnd)) }));
+  const series = list.map((r) => ({ date: r.periodEnd, value: r.total, paid: r2(net(null, r.periodEnd)), income: r2(sumOf(allIncome.filter((x) => x.date <= r.periodEnd))) }));
 
   // Rendiconti mancanti tra il primo e l'ultimo.
   const gaps = [];
@@ -241,8 +256,9 @@ export function portfolioStats(reports, txs) {
   // Sigla usata nel conto (es. "LE23") → nome dello strumento, per dare un nome ai piani di accumulo.
   const bankCodes = Object.fromEntries([...codeOf].map(([k, c]) => [c, instr.get(k)?.name || k]));
   return {
-    reports: list, latest, value, paid, gain: r2(value - paid), gainPct: paid ? (value - paid) / paid : 0,
-    bankCodes, holdings, closed: closed.filter((c) => Math.abs(c.paid) > 0.005), series, moves, gaps, outside, after,
+    reports: list, latest, value, paid, income: incomeTotal, loose: r2(sumOf(loose)), lateIncome: r2(sumOf(allIncome.filter((x) => x.date > latest.periodEnd))),
+    gain: r2(value - paid + incomeTotal), gainPct: paid ? (value - paid + incomeTotal) / paid : 0,
+    bankCodes, holdings, closed: closed.filter((c) => Math.abs(c.paid) > 0.005 || c.income), series, moves, gaps, outside, after,
     linked: moves.filter((x) => x.link?.type === 'bank').length,
     switches: moves.filter((x) => x.link?.type === 'switch' && x.dir === 'out').length,
     missing: moves.filter((x) => x.link?.type === 'missing'),

@@ -10,10 +10,12 @@ import { sameGroup, driveName, isSplitwiseCsv, parseSplitwise, addGroup, mergeGr
 import { md5 } from './md5.js';
 import { readDates, dateKey, hasDates, DATES_READER } from './periodic.js';
 import './expected.js'; // definisce globalThis.FinanzeExpected (condiviso col service worker)
-// meta.reminders[serie]: true = avvisami, false = non mi interessa, assente = l'app lo propone.
+// meta.reminders[serie]: avviso acceso o spento, quando e se ripeterlo (vedi reminderPref in expected.js); assente = l'app lo propone.
 const expectedDocs = () => globalThis.FinanzeExpected.expectedDocs(state.meta.issued);
-const dueDocs = () => expectedDocs().filter((d) => d.status !== 'prossimo' && state.meta.reminders[d.series] !== false);
-const proposals = () => [...new Set(expectedDocs().map((d) => d.series))].filter((s) => state.meta.reminders[s] === undefined);
+const prefOf = (series) => globalThis.FinanzeExpected.reminderPref(state.meta.reminders, series);
+const remindOn = (d, pref = prefOf(d.series)) => globalThis.FinanzeExpected.reminderDate(d, pref);
+const dueDocs = () => expectedDocs().filter((d) => prefOf(d.series).on !== false && new Date().toISOString().slice(0, 10) >= remindOn(d));
+const proposals = () => [...new Set(expectedDocs().map((d) => d.series))].filter((s) => prefOf(s).on === undefined);
 import { CATEGORIES, UNCATEGORIZED, DEFAULT_RULES, INVEST_CATEGORIES, KIND_LABELS, categorize, categoryKind, matchesRule, addCustomCategories, removeCustomCategory, customCategories } from './categories.js';
 import * as drive from './drive.js';
 import { summarize, monthlySeries, phaseStats, dataBounds, GROUPS, monthKey, monthRange, investStats, investCandidates, salaryStats, completeUntil, inPeriod, effDate } from './stats.js';
@@ -69,17 +71,15 @@ async function load() {
   if (upgradeGroups(state.meta.splitwise.groups)) await db.setMeta('splitwise', state.meta.splitwise);
 }
 
+// Restituisce quanti movimenti hanno davvero cambiato categoria. Gli storni passano prima dalle regole e poi prendono
+// la categoria del pagamento: si confronta solo il risultato finale, altrimenti risulterebbero cambiati ogni volta.
 async function recategorizeAll() {
-  const changed = [];
-  for (const t of state.txs) {
-    const { category, categorySource } = categorize(t, state.rules);
-    if (category !== t.category || categorySource !== t.categorySource) {
-      t.category = category; t.categorySource = categorySource; changed.push(t);
-    }
-  }
+  const before = new Map(state.txs.map((t) => [t, [t.category, t.categorySource]]));
+  for (const t of state.txs) Object.assign(t, categorize(t, state.rules));
+  applyRefunds();
+  const changed = state.txs.filter((t) => t.category !== before.get(t)[0] || t.categorySource !== before.get(t)[1]);
   if (changed.length) await db.putMany('tx', changed);
-  await linkRefunds();
-  return changed.length;
+  return changed.filter((t) => t.category !== before.get(t)[0]).length;
 }
 
 // ---------- Periodo: si sceglie una volta e vale in tutta l'app ----------
@@ -166,7 +166,7 @@ const memo = (key, fn) => { if (!state.cache.has(key)) state.cache.set(key, fn()
 const totals = () => memo('totals', () => { const { from, to } = periodRange(); return summarize(state.stat, from, to); });
 const series = () => memo('series', () => { const { from, to } = periodRange(); return monthlySeries(state.stat, from, to); });
 const homeAndTrips = () => memo('places', () => { const { from, to } = periodRange(); return houseAndTrips(splitData(), from, to); });
-const portfolio = () => memo('portfolio', () => portfolioStats(state.meta.portfolio, state.txs));
+const portfolio = () => memo('portfolio', () => portfolioStats(state.meta.portfolio, state.txs, income()));
 const income = () => memo('income', () => investIncome(state.meta.events, state.txs));
 const slips = () => memo('slips', () => { const { from, to } = periodRange(); return payslipsIn(from, to); });
 const uncategorized = () => memo('uncat', () => state.stat.filter((t) => !t.category && !t.virtual));
@@ -399,7 +399,7 @@ function renderHome(main) {
 function todoList() {
   const out = [], n = uncategorized().length, cfg = state.meta.drive;
   if (n) out.push(notice(`${plural(n, 'movimento', 'movimenti')} da sistemare`, () => toList({ only: 'uncat' })));
-  for (const d of dueDocs()) out.push(notice(`${d.label} al ${fmtDate(d.periodEnd)} da caricare`, () => go('documenti')));
+  for (const d of dueDocs()) out.push(notice(d.status === 'prossimo' ? `${d.label} in arrivo, presunto ${fmtDate(d.expectedOn)}` : `${d.label} al ${fmtDate(d.periodEnd)} da caricare`, () => go('documenti')));
   const offer = proposals().length;
   if (offer) out.push(notice(offer === 1 ? 'Vuoi un avviso quando esce un documento?' : `Vuoi un avviso quando escono ${offer} documenti?`, () => { go('documenti'); document.getElementById('next-docs')?.scrollIntoView(); }));
   if (toCheck().length && isOn(sectionById('investimenti'))) out.push(notice(toCheck().length === 1 ? 'Un bonifico grande da controllare' : `${toCheck().length} bonifici grandi da controllare`, () => { go('investimenti'); document.getElementById('invest-check')?.scrollIntoView(); }));
@@ -644,17 +644,23 @@ function renderDocs(main) {
   main.append(nextDocs());
 }
 
+// Per ogni serie di documenti il prossimo che deve uscire.
+function upcoming() {
+  const bySeries = new Map();
+  for (const d of expectedDocs()) bySeries.set(d.series, d); // l'ultimo di ogni serie
+  return [...bySeries.values()].sort((a, b) => (a.expectedOn < b.expectedOn ? -1 : 1));
+}
+
 // I documenti periodici riconosciuti, con l'uscita presunta ricavata da quelli passati, e l'avviso da accendere per ognuno.
 function nextDocs() {
-  const bySeries = new Map();
-  for (const d of expectedDocs()) bySeries.set(d.series, d); // l'ultimo di ogni serie: il prossimo che deve uscire
-  const list = [...bySeries.values()].sort((a, b) => (a.expectedOn < b.expectedOn ? -1 : 1)), offer = proposals();
+  const list = upcoming(), offer = proposals();
   const box = card('', title('I prossimi in arrivo'));
   box.id = 'next-docs';
   if (!list.length) { box.append(h('p', { class: 'muted' }, 'Quando avrò letto almeno due documenti dello stesso tipo ti dirò quando dovrebbe uscire il prossimo. Se sono già su Drive, tocca Sincronizza.')); return box; }
-  const row = (d) => h('label', { class: 'row doc-row' }, h('span', { class: 'doc-icon', 'aria-hidden': 'true' }, icon('doc', 20)),
-    h('span', { class: 'row-main' }, h('span', { class: 'row-name' }, `${d.label} al ${fmtDate(d.periodEnd)}`), h('span', { class: 'row-sub' }, `Uscita presunta ${fmtDate(d.expectedOn)}. ${howLong(d)}`)),
-    toggle(state.meta.reminders[d.series] === true, `Avvisami: ${d.label}`, (e) => setReminders([d.series], e.target.checked)));
+  const row = (d) => h('div', { class: 'row doc-row' }, h('button', { class: 'row-open', onclick: () => reminderDialog(d) }, h('span', { class: 'doc-icon', 'aria-hidden': 'true' }, icon('doc', 20)),
+    h('span', { class: 'row-main' }, h('span', { class: 'row-name' }, `${d.label} al ${fmtDate(d.periodEnd)}`), h('span', { class: 'row-sub' }, `Uscita presunta ${fmtDate(d.expectedOn)}. ${howLong(d)}`),
+      prefOf(d.series).on ? h('span', { class: 'row-sub' }, `Avviso ${prefText(prefOf(d.series))}.`) : null)),
+    toggle(prefOf(d.series).on === true, `Avvisami: ${d.label}`, (e) => setReminders([d.series], e.target.checked)));
   if (offer.length) box.append(h('p', { class: 'muted small' }, 'Ho ricavato queste date dai documenti che hai già caricato. Vuoi una notifica quando dovrebbero uscire?'),
     h('div', { class: 'btn-row' }, h('button', { class: 'btn primary', onclick: () => setReminders(offer, true) }, offer.length === 1 ? 'Avvisami' : `Avvisami per tutti e ${offer.length}`), h('button', { class: 'btn soft', onclick: () => setReminders(offer, false) }, 'No, grazie')));
   box.append(h('div', { class: 'rows' }, ...list.map(row)), h('p', { class: 'muted small' }, notifyStatusText(state.meta.notify)));
@@ -665,10 +671,40 @@ function howLong(d) {
   return d.n === 1 ? `L'altra volta: ${range} dopo la fine del periodo.` : `Le altre ${d.n} volte${d.sameMonth ? ` a ${monthName(d.periodEnd.slice(0, 7)).split(' ')[0]}` : ''}: ${range} dopo la fine del periodo.`;
 }
 async function setReminders(series, on) {
-  for (const s of series) state.meta.reminders[s] = on;
+  for (const s of series) state.meta.reminders[s] = { ...prefOf(s), on };
+  await saveReminders(on);
+}
+async function saveReminders(on) {
   await db.setMeta('reminders', state.meta.reminders);
-  if (on && 'Notification' in window) await enableNotifications();
   render();
+  if (on && 'Notification' in window) enableNotifications().then(render).catch(() => {}); // può aspettare la risposta al permesso
+}
+
+const WHEN = [[-7, 'una settimana prima'], [-3, '3 giorni prima'], [-1, 'il giorno prima'], [0, 'il giorno presunto'], [1, 'il giorno dopo'], [3, '3 giorni dopo'], [7, 'una settimana dopo'], [14, 'due settimane dopo']];
+const AGAIN = [[0, 'mai'], [1, 'ogni giorno'], [3, 'ogni 3 giorni'], [7, 'ogni settimana']];
+const nameIn = (list, v) => list.find(([k]) => k === v)?.[1];
+const prefText = (p) => `${nameIn(WHEN, p.days)}${p.again ? `, poi ${nameIn(AGAIN, p.again)}` : ''}`;
+const todayIso = () => new Date().toISOString().slice(0, 10);
+
+// Giorno del prossimo avviso di una serie, con la preferenza data. Nullo se i documenti attesi sono tutti già da avvisare.
+const nextAlert = (series, pref) => expectedDocs().filter((d) => d.series === series).map((d) => remindOn(d, pref)).find((x) => x > todayIso());
+
+// Un avviso: acceso o spento, quando arriva e se si ripete. d = il prossimo documento della serie.
+function reminderDialog(d) {
+  const p = prefOf(d.series), select = (list, v) => { const s = h('select', { class: 'select' }, ...list.map(([k, l]) => h('option', { value: String(k) }, cap(l)))); s.value = String(v); return s; };
+  const on = toggle(p.on === true, `Avvisami: ${d.label}`), when = select(WHEN, p.days), again = select(AGAIN, p.again), preview = h('p', { class: 'small strong' });
+  const read = () => ({ on: on.checked, days: Number(when.value), again: Number(again.value) });
+  const sync = () => {
+    const v = read(), date = nextAlert(d.series, v);
+    when.disabled = again.disabled = !v.on;
+    preview.textContent = !v.on ? 'Avviso spento.' : date ? `Prossimo avviso: ${longDate(date)}.` : 'Il giorno scelto è già passato: l\'avviso arriva al prossimo controllo.';
+  };
+  for (const x of [on, when, again]) x.addEventListener('change', sync);
+  sync();
+  openDialog(d.label, h('div', { class: 'form' },
+    h('p', { class: 'muted small' }, `Il prossimo è quello al ${fmtDate(d.periodEnd)}, uscita presunta ${longDate(d.expectedOn)}. ${howLong(d)}`),
+    h('label', { class: 'check between' }, 'Avvisami', on), h('label', {}, 'Quando', when), h('label', {}, 'Ripeti finché non lo carico', again), preview),
+  async () => { state.meta.reminders[d.series] = read(); await saveReminders(on.checked); return true; });
 }
 
 // ---------- Sezioni: accendere, spegnere, riordinare ----------
@@ -971,10 +1007,10 @@ function renderInvest(main) {
   const paidLegend = [{ name: 'Valore', color: COLORS.invest }, { name: 'Versato', color: 'var(--k-neutral)' }];
   if (pf) {
     main.append(cols('c12', lead(euro(pf.value), [h('strong', { class: goodBad(pf.gain) }, `${signed(pf.gain)}, ${sPct(pf.gainPct)}`), ` su ${euro(pf.paid)} versati`],
-      field('Piani di accumulo', plans.monthly ? `${euro(plans.monthly)} al mese` : 'nessuno attivo'), income().total ? field('Cedole e plusvalenze incassate', euro(income().total), 'good') : null, field('Ultimo rendiconto', longDate(pf.latest.periodEnd)), field(`Versato ${inThePeriod()}`, euro(inv.net))),
+      income().total ? field('Di cui cedole e plusvalenze', `+${euro(income().total)}`, 'good') : null, field('Piani di accumulo', plans.monthly ? `${euro(plans.monthly)} al mese` : 'nessuno attivo'), field('Ultimo rendiconto', longDate(pf.latest.periodEnd)), field(`Versato ${inThePeriod()}`, euro(inv.net))),
     card('main-chart', title('Valore e versato', legend(paidLegend)), chart((box) => lineChart(box, { months: pf.series.map((x) => x.date.slice(0, 7)), height: wide ? 250 : 190, label: 'Valore e versato del dossier, fine di ogni trimestre', series: [
       { name: 'Valore', color: COLORS.invest, area: true, values: pf.series.map((x) => x.value) }, { name: 'Versato', color: 'var(--k-neutral)', dash: true, values: pf.series.map((x) => x.paid) }],
-      extraTip: (i) => [{ name: 'guadagno', value: signed(pf.series[i].value - pf.series[i].paid) }] })))));
+      extraTip: (i) => [{ name: 'guadagno', value: signed(pf.series[i].value - pf.series[i].paid + pf.series[i].income) }] })))));
     main.append(cols('c32', holdingsCard(pf), pension || plansCard(inv, pf)));
   } else {
     main.append(cols('c12', lead(euro(inv.net), `versati ${inThePeriod()}, al netto dei rimborsi`, field('Piani di accumulo', plans.monthly ? `${euro(plans.monthly)} al mese` : 'nessuno attivo'), field('Usciti dal conto', euro(inv.totalOut)), field('Rientrati', euro(inv.totalBack)), field('In media al mese', euro(inv.net / (s.months || 1)))),
@@ -1004,23 +1040,28 @@ function holdingsCard(pf) {
   const list = pf.holdings.map((x, i) => ({ ...x, color: SHADES[Math.min(i, 4)] })).sort((a, b) => b.value - a.value).map((x, i) => ({ ...x, color: SHADES[Math.min(i, 4)] }));
   const share = (x) => pct(pf.value ? x.value / pf.value : null);
   const dot = (x) => h('span', { class: 'legend-key', style: `background:${x.color}` });
+  // Gli ultimi accrediti di ogni strumento; tutti gli altri sono nella scheda "Cedole e plusvalenze".
+  const coupons = (x) => [...x.coupons.slice(0, 3).map((c) => h('span', { class: 'row-sub good' }, `${cap(c.what)} del ${fmtDate(c.date)}: +${euro(c.amount, 2)}`)),
+    x.coupons.length > 3 ? h('span', { class: 'row-sub' }, `e ${x.coupons.length - 3 === 1 ? 'un altro accredito' : `altri ${x.coupons.length - 3} accrediti`}`) : null];
+  const got = (v) => h('td', { class: `num ${goodBad(v)}` }, v ? signed(v) : '–');
   return card('', title('Cosa hai'), splitBar(list.map((x) => ({ value: x.value, color: x.color }))),
-    isWide() ? h('div', { class: 'table-wrap' }, h('table', { class: 'table' }, h('thead', {}, h('tr', {}, h('th', {}, 'Strumento'), ...['Peso', 'Versato', 'Valore', 'Guadagno'].map((x) => h('th', { class: 'num' }, x)))),
-      h('tbody', {}, ...list.map((x) => h('tr', {}, h('td', {}, h('span', { class: 'legend-item strong' }, dot(x), prettyName(x.name)), h('div', { class: 'muted small' }, `${x.kind}${x.isin ? ` · ${x.isin}` : ''} · ${x.qty.toLocaleString('it-IT')} ${x.kind === 'fondo' ? 'quote' : 'pezzi'}`)),
-        h('td', { class: 'num' }, share(x)), h('td', { class: 'num' }, euro(x.paid)), h('td', { class: 'num' }, euro(x.value)), h('td', { class: `num ${goodBad(x.gain)}` }, signed(x.gain))))),
-      h('tfoot', {}, h('tr', {}, h('td', {}, 'Totale'), h('td', { class: 'num' }, '100%'), h('td', { class: 'num' }, euro(pf.paid)), h('td', { class: 'num' }, euro(pf.value)), h('td', { class: `num ${goodBad(pf.gain)}` }, signed(pf.gain))))))
-      : h('div', { class: 'rows' }, ...list.map((x) => h('div', { class: 'row' }, h('span', { class: 'hold-dot' }, dot(x)), h('span', { class: 'row-main' }, h('span', { class: 'row-name' }, prettyName(x.name)), h('span', { class: 'row-sub' }, `${share(x)} del totale, ${x.kind}`)), h('span', { class: 'row-end' }, h('span', { class: 'row-value' }, euro(x.value)), h('span', { class: `row-sub ${goodBad(x.gain)}` }, signed(x.gain)))))),
-    ...pf.closed.map((c) => h('p', { class: 'muted small' }, `${prettyName(c.name)}: non più in portafoglio (spostato con uno switch o rimborsato), ${c.paid < 0 ? `guadagno realizzato ${euro(-c.paid, 2)}` : `perdita realizzata ${euro(c.paid, 2)}`}, già compreso nel totale.`)),
-    source(`Dossier titoli al ${longDate(pf.latest.periodEnd)}.${income().total ? ` Il guadagno non comprende ${euro(income().total)} di cedole e plusvalenze già incassate sul conto.` : ''}`));
+    isWide() ? h('div', { class: 'table-wrap' }, h('table', { class: 'table' }, h('thead', {}, h('tr', {}, h('th', {}, 'Strumento'), ...['Peso', 'Versato', 'Valore', ...(pf.income ? ['Cedole'] : []), 'Guadagno'].map((x) => h('th', { class: 'num' }, x)))),
+      h('tbody', {}, ...list.map((x) => h('tr', {}, h('td', {}, h('span', { class: 'legend-item strong' }, dot(x), prettyName(x.name)), h('div', { class: 'muted small' }, `${x.kind}${x.isin ? ` · ${x.isin}` : ''} · ${x.qty.toLocaleString('it-IT')} ${x.kind === 'fondo' ? 'quote' : 'pezzi'}`), coupons(x)),
+        h('td', { class: 'num' }, share(x)), h('td', { class: 'num' }, euro(x.paid)), h('td', { class: 'num' }, euro(x.value)), pf.income ? got(x.income) : null, h('td', { class: `num ${goodBad(x.gain)}` }, signed(x.gain))))),
+      h('tfoot', {}, h('tr', {}, h('td', {}, 'Totale'), h('td', { class: 'num' }, '100%'), h('td', { class: 'num' }, euro(pf.paid)), h('td', { class: 'num' }, euro(pf.value)), pf.income ? got(pf.income) : null, h('td', { class: `num ${goodBad(pf.gain)}` }, signed(pf.gain))))))
+      : h('div', { class: 'rows' }, ...list.map((x) => h('div', { class: 'row' }, h('span', { class: 'hold-dot' }, dot(x)), h('span', { class: 'row-main' }, h('span', { class: 'row-name' }, prettyName(x.name)), h('span', { class: 'row-sub' }, `${share(x)} del totale, ${x.kind}`), coupons(x)), h('span', { class: 'row-end' }, h('span', { class: 'row-value' }, euro(x.value)), h('span', { class: `row-sub ${goodBad(x.gain)}` }, signed(x.gain)))))),
+    ...pf.closed.map((c) => h('p', { class: 'muted small' }, `${prettyName(c.name)}: non più in portafoglio (spostato con uno switch o rimborsato), ${c.income >= c.paid ? `guadagno realizzato ${euro(c.income - c.paid, 2)}` : `perdita realizzata ${euro(c.paid - c.income, 2)}`}${c.income ? `, cedole comprese` : ''}, già nel totale.`)),
+    pf.loose ? h('p', { class: 'muted small' }, `Nel totale ci sono anche ${euro(pf.loose, 2)} di cedole o plusvalenze non collegate a uno di questi strumenti.`) : null,
+    source(`Dossier titoli al ${longDate(pf.latest.periodEnd)}.${pf.income ? ` Il guadagno comprende ${euro(pf.income, 2)} di cedole e plusvalenze incassate${pf.lateIncome ? `, di cui ${euro(pf.lateIncome, 2)} dopo quella data: il valore si aggiorna col prossimo rendiconto` : ''}.` : ''}`));
 }
 
-// Cedole e plusvalenze arrivate sul conto: soldi già incassati, oltre al valore del dossier.
+// Cedole e plusvalenze arrivate sul conto: soldi già incassati, compresi nel guadagno.
 function incomeCard() {
   const { docs, others, last, total } = income();
   const status = (e) => e.status === 'waiting' ? `Documento di Intesa con valuta ${fmtDate(e.date)}: l'accredito comparirà tra i movimenti col prossimo estratto conto (ora arrivano al ${fmtDate(last)}).`
     : e.status === 'missing' ? `L'accredito del ${fmtDate(e.date)} da ${euro(e.total, 2)} non si trova nei movimenti del conto: controlla che non manchi un estratto.`
       : e.onAccount < e.total - 0.005 ? `Il ${fmtDate(e.date)} sul conto sono arrivati ${euro(e.onAccount, 2)} su ${euro(e.total, 2)}: la differenza di solito sono le tasse.` : `Accredito del ${fmtDate(e.date)} ritrovato nel conto.`;
-  return card('', title('Cedole e plusvalenze'), big(euro(total, 2), 'incassati sul conto in tutto, oltre al valore del dossier'),
+  return card('', title('Cedole e plusvalenze'), big(euro(total, 2), portfolio() ? 'incassati in tutto, già compresi nel guadagno' : 'incassati in tutto'),
     h('div', { class: 'rows' },
       ...docs.slice().reverse().flatMap((e) => e.gains.map((x) => row({ look: ['investimenti', 'investimenti'], name: prettyName(x.name), sub: `${fmtDate(x.date)} · ${cap(x.what)}`, value: `+${euro(x.amount, 2)}`, valueClass: 'good' }))),
       ...others.slice().sort((a, b) => (a.date < b.date ? 1 : -1)).map((t) => txRow(t, { withDate: 'year' }))),
@@ -1159,9 +1200,10 @@ function phaseDialog(p) {
 }
 
 // ---------- Scheda di un movimento ----------
+const updated = (n) => plural(n, 'movimento aggiornato', 'movimenti aggiornati');
 // Salva la categoria di un movimento e, se richiesto, la regola per quelli simili.
 async function assign(t, category, makeRule, pattern = suggestKeyword(t)) {
-  const now = new Date().toISOString();
+  const now = new Date().toISOString(), moved = t.category !== category ? 1 : 0;
   if (!t.category && category) state.selected = null; // nel pannello passa al prossimo da sistemare
   if (makeRule && pattern.trim() && category) {
     const rule = { id: uid(), pattern: pattern.trim(), category, createdAt: now, updatedAt: now };
@@ -1170,12 +1212,13 @@ async function assign(t, category, makeRule, pattern = suggestKeyword(t)) {
     // Il movimento da cui nasce la regola tiene la scelta anche se il testo della regola non lo copre.
     t.category = category; t.categorySource = 'manual'; t.categorizedAt = now;
     await db.putMany('tx', [t]);
-    const n = await recategorizeAll();
-    toast(n ? `Regola creata: ${plural(n + 1, 'movimento aggiornato', 'movimenti aggiornati')}.` : 'Salvato, con una regola per la prossima volta.');
+    const n = moved + await recategorizeAll();
+    toast(n > 1 ? `Regola creata: ${updated(n)}.` : 'Salvato, con una regola per la prossima volta.');
   } else {
     t.category = category; t.categorySource = category ? 'manual' : 'none'; t.categorizedAt = now;
     if (!category) { const r = categorize({ ...t, categorySource: 'none' }, state.rules); t.category = r.category; t.categorySource = r.categorySource; }
     await db.putMany('tx', [t]);
+    await linkRefunds();
     toast('Salvato.');
   }
   render();
@@ -1264,7 +1307,7 @@ function renderSettings(main) {
   main.append(header('Impostazioni', { back: 'home', period: false }));
   const cfg = state.meta.drive, sw = state.meta.splitwise, nt = state.meta.notify || {};
   const days = state.meta.lastBackup ? Math.floor((Date.now() - Date.parse(state.meta.lastBackup)) / 86400000) : null;
-  const b = dataBounds(state.txs);
+  const b = dataBounds(state.txs), alerts = upcoming().filter((d) => prefOf(d.series).on).length;
   const group = (id, ic, name, sub, late, body) => {
     const box = h('details', { class: 'card setting', id, open: state.open.has(id) }, h('summary', { class: 'row' }, tile(ic, late ? 'warn' : 'grey'), h('span', { class: 'row-main' }, h('span', { class: 'row-name' }, name), h('span', { class: `row-sub ${late ? 'warn' : ''}` }, sub))), h('div', { class: 'setting-body' }, ...body));
     box.addEventListener('toggle', () => { if (box.open) state.open.add(id); else state.open.delete(id); });
@@ -1273,7 +1316,7 @@ function renderSettings(main) {
   const left = [
     group('drive', 'folder', 'Google Drive', cfg.clientId && cfg.folder ? (cfg.lastSync ? `Sincronizzato il ${fmtDate(cfg.lastSync.slice(0, 10))}` : 'Mai sincronizzato') : 'Non collegato', false, driveSettings()),
     group('splitwise', 'users', 'Splitwise', sw.groups.length ? (sw.me ? plural(sw.groups.length, 'gruppo', 'gruppi') : 'Scegli il tuo nome') : 'Nessun gruppo', sw.groups.length && !sw.me, splitwiseSettings()),
-    group('notifiche', 'bell', 'Notifiche', nt.enabled ? 'Attive' : 'Spente', false, notifySettings()),
+    group('notifiche', 'bell', 'Notifiche', alerts ? `${plural(alerts, 'avviso attivo', 'avvisi attivi')}${nt.enabled ? '' : ', solo nella Home'}` : 'Nessun avviso attivo', false, notifySettings()),
     group('backup', 'shield', 'Backup', days == null ? 'Mai fatto' : days === 0 ? 'Fatto oggi' : `Ultimo: ${plural(days, 'giorno', 'giorni')} fa`, state.txs.length > 0 && (days == null || days > 35), backupSettings()),
   ];
   const right = [
@@ -1296,12 +1339,19 @@ function backupSettings() {
 }
 
 function notifySettings() {
-  const on = new Set(expectedDocs().map((d) => d.series).filter((x) => state.meta.reminders[x])).size;
-  return [h('p', { class: 'muted small' }, 'L\'app legge le date dei documenti già caricati, ne ricava ogni quanto escono e ti avvisa quando dovrebbe essere uscito il prossimo.'),
-    h('p', { class: 'small' }, on ? `Avvisi accesi per ${plural(on, 'documento', 'documenti')}.` : 'Nessun avviso acceso.'),
-    h('div', { class: 'btn-row' }, h('button', { class: 'btn soft', onclick: () => { go('documenti'); document.getElementById('next-docs')?.scrollIntoView(); } }, 'Scegli gli avvisi'),
-      on && 'Notification' in window ? h('button', { class: 'btn soft', onclick: async () => { await enableNotifications(); render(); } }, 'Ricontrolla il permesso') : null),
-    h('p', { class: 'muted small' }, notifyStatusText(state.meta.notify))];
+  const list = upcoming(), on = list.filter((d) => prefOf(d.series).on), off = list.filter((d) => !prefOf(d.series).on), late = dueDocs();
+  const item = (d) => {
+    const p = prefOf(d.series), missing = late.filter((x) => x.series === d.series && x.status !== 'prossimo'), next = nextAlert(d.series, p);
+    return h('button', { class: 'row', onclick: () => reminderDialog(d) }, h('span', { class: 'row-main' }, h('span', { class: 'row-name' }, d.label),
+      p.on ? h('span', { class: 'row-sub' }, `${next ? `Prossimo avviso ${fmtDate(next)}` : `In arrivo, uscita presunta ${fmtDate(d.expectedOn)}`} (${prefText(p)})`) : h('span', { class: 'row-sub' }, `Uscita presunta ${fmtDate(d.expectedOn)}`),
+      p.on && missing.length ? h('span', { class: 'row-sub warn' }, `Da caricare: ${missing.map((x) => `al ${fmtDate(x.periodEnd)}`).join(', ')}`) : null), icon('right', 18));
+  };
+  return [list.length ? h('p', { class: 'muted small' }, on.length ? 'Tocca un avviso per cambiare quando arriva, farlo ripetere o spegnerlo.' : 'Nessun avviso acceso: tocca un documento per accenderlo.')
+    : h('p', { class: 'muted small' }, 'Quando l\'app avrà letto le date di almeno due documenti dello stesso tipo, qui potrai accendere gli avvisi.'),
+  on.length ? h('div', { class: 'rows' }, ...on.map(item)) : null,
+  off.length ? h('details', { open: !on.length }, h('summary', {}, `Avvisi spenti (${off.length})`), h('div', { class: 'rows' }, ...off.map(item))) : null,
+  on.length && 'Notification' in window ? h('div', { class: 'btn-row' }, h('button', { class: 'btn soft', onclick: async () => { await enableNotifications(); render(); } }, 'Ricontrolla il permesso')) : null,
+  h('p', { class: 'muted small' }, notifyStatusText(state.meta.notify))];
 }
 
 function dataSettings(b) {
@@ -1318,7 +1368,7 @@ function dataSettings(b) {
     h('div', { class: 'btn-row' }, h('button', { class: 'btn danger', onclick: async () => {
       if (!confirm('Cancellare tutti i dati da questo dispositivo?')) return;
       for (const s of ['tx', 'rules', 'phases', 'meta']) await db.clear(s);
-      state.period = null; await load(); render(); toast('Dati cancellati.');
+      await drive.forgetToken(); state.period = null; await load(); render(); toast('Dati cancellati.');
     } }, 'Cancella tutti i dati'))];
 }
 
@@ -1341,14 +1391,14 @@ function ruleSettings() {
     const r = { id: uid(), pattern: pattern.value.trim(), category: cat.value, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
     await db.putMany('rules', [r]); state.rules.unshift(r);
     const n = await recategorizeAll();
-    toast(`Regola aggiunta: ${n} movimenti aggiornati.`); render();
+    toast(`Regola aggiunta: ${updated(n)}.`); render();
   };
   const line = (from, to, act) => h('div', { class: 'rule' }, h('span', { class: 'row-main' }, h('span', { class: 'mono' }, from), h('span', { class: 'row-sub' }, to)), act || null);
   return [note('Vincono sulle regole pronte; le scelte fatte a mano su un singolo movimento vincono su tutto. Per i rimborsi con la tua ragazza crea una regola con il suo nome e la categoria “Rimborsi tra noi”: quello che ricevi riduce la spesa, quello che mandi la aumenta. Per i bonifici verso un tuo conto usato per investire usa l\'IBAN o il nome del beneficiario e la categoria “Bonifici per investire”.', 'Come funzionano'),
     h('div', { class: 'form' }, h('label', {}, 'Se il movimento contiene', pattern), h('label', {}, 'mettilo in', cat)), h('div', { class: 'btn-row' }, h('button', { class: 'btn primary', onclick: add }, 'Aggiungi regola')),
     h('div', { class: 'rule-list' }, ...state.rules.map((r) => line(r.pattern, r.category, h('button', { class: 'icon-btn', 'aria-label': `Elimina regola ${r.pattern}`, onclick: async () => {
       await db.remove('rules', r.id); state.rules = state.rules.filter((x) => x.id !== r.id);
-      const n = await recategorizeAll(); toast(`Regola eliminata: ${n} movimenti aggiornati.`); render();
+      const n = await recategorizeAll(); toast(`Regola eliminata: ${updated(n)}.`); render();
     } }, icon('trash', 18))))),
     h('details', {}, h('summary', {}, `Regole pronte (${DEFAULT_RULES.length})`), h('div', { class: 'rule-list' }, ...DEFAULT_RULES.map((r) => line(r.pattern instanceof RegExp ? String(r.pattern) : r.pattern.trim(), r.category))))];
 }
@@ -1395,7 +1445,8 @@ function driveSettings() {
     h('div', { class: 'btn-row' },
       h('button', { class: 'btn primary', onclick: async () => { await save(); await syncNow(); } }, 'Sincronizza'),
       h('button', { class: 'btn soft', onclick: async () => { await save(); toast('Impostazioni salvate.'); render(); } }, 'Salva')),
-    status];
+    status,
+    cfg.account ? h('p', { class: 'muted small' }, `Account Google: ${cfg.account}. `, link('Cambia account', async () => { cfg.account = ''; await db.setMeta('drive', cfg); await drive.forgetToken(); toast('Alla prossima sincronizzazione scegli l\'account.'); render(); })) : null];
 }
 
 // Gruppi Splitwise importati: nome e tipo si correggono qui.
@@ -1551,6 +1602,15 @@ async function syncSplitwise(cfg, fid, tokenValue, rename) {
   return files.length + renamed;
 }
 
+// Permesso di Google. Dopo la prima volta l'app ricorda quale account hai usato, così Google non lo chiede più.
+async function driveAccess(write) {
+  const cfg = state.meta.drive, tokenValue = await drive.authorize(cfg.clientId, { write, hint: cfg.account });
+  if (!cfg.account) {
+    try { cfg.account = await drive.accountEmail(tokenValue); await db.setMeta('drive', cfg); } catch { /* si riprova la prossima volta */ }
+  }
+  return tokenValue;
+}
+
 async function syncDrive() {
   const cfg = state.meta.drive;
   const fid = drive.folderIdFrom(cfg.folder);
@@ -1558,7 +1618,7 @@ async function syncDrive() {
   toast('Cerco documenti nuovi su Drive…');
   try {
     let sorting = cfg.sort !== false;
-    const tokenValue = await drive.authorize(cfg.clientId, { write: sorting });
+    const tokenValue = await driveAccess(sorting);
     const groups = await syncSplitwise(cfg, fid, tokenValue, sorting);
     const files = await drive.listPdfs(fid, tokenValue);
     // Se la cartella indicata è già una di quelle per tipo (es. "estratti conto"), non si creano sottocartelle lì dentro.
@@ -1714,7 +1774,7 @@ async function uploadPending() {
   const out = $('#upload-report');
   if (!list.length || !drive.folderIdFrom(cfg.folder)) return;
   try {
-    const tokenValue = await drive.authorize(cfg.clientId, { write: true });
+    const tokenValue = await driveAccess(true);
     const r = await archiveItems(list, tokenValue, (i, n) => out?.replaceChildren(h('p', { class: 'muted small' }, `Salvo ${i} di ${n}…`)));
     state.pendingUploads = [];
     out?.replaceChildren(archiveReport(r, !!list[0].file));
@@ -1773,6 +1833,10 @@ async function mergeTransactions(incoming) {
 
 // Uno storno prende la categoria del pagamento che annulla (stesso importo, nei 120 giorni prima).
 async function linkRefunds() {
+  const changed = applyRefunds();
+  if (changed.length) await db.putMany('tx', changed);
+}
+function applyRefunds() {
   const changed = [];
   const byAmount = new Map();
   for (const t of state.txs) if (t.amount < 0) {
@@ -1788,7 +1852,7 @@ async function linkRefunds() {
     const category = orig ? orig.category : 'Altre spese';
     if (t.category !== category) { t.category = category; t.categorySource = 'refund'; changed.push(t); }
   }
-  if (changed.length) await db.putMany('tx', changed);
+  return changed;
 }
 
 let pdfjsPromise;
