@@ -243,7 +243,7 @@ export function forecast({ txs, series, balances, slips = [], today, until = hor
   // Un conto fermo da più tempo di quanto è lunga la sua storia (magari chiuso) resta fuori, e si dice.
   const old = (k) => days(balances[k].date, until) > days([balances[k].since, addDays(balances[k].date, -365)].sort().at(-1), balances[k].date);
   const fresh = all.filter((k) => !old(k)), keys = fresh.length ? fresh : all;
-  const out = { until, from: keys.map((k) => balances[k].date).sort()[0], start: 0, income: 0, fixed: 0, invested: 0, other: 0, low: 0, high: 0, end: 0, left: all.length - keys.length, events: [], months: [], hole: keys.map((k) => balances[k].hole).find(Boolean) };
+  const out = { until, from: keys.map((k) => balances[k].date).sort()[0], start: 0, income: 0, fixed: 0, invested: 0, other: 0, low: 0, high: 0, end: 0, accounts: keys, left: all.length - keys.length, events: [], months: [], hole: keys.map((k) => balances[k].hole).find(Boolean) };
   out.age = days(out.from, today);
   const paths = [];
   let spread = [0, 0];
@@ -274,4 +274,72 @@ export function forecast({ txs, series, balances, slips = [], today, until = hor
   const first = [addMonths(out.from, -6), ...paths.map((p) => p.since)].sort().at(-1);
   for (let d = endOfMonth(first); d <= until; d = endOfMonth(addDays(d, 1))) out.months.push({ month: monthKey(d), value: round(paths.reduce((a, p) => a + p.at(d), 0)), sure: d <= out.from });
   return out;
+}
+
+// ---------- Previsioni fatte e com'è andata ----------
+// Ogni previsione vale per una data e per i dati che c'erano: chiave `data prevista|ultimo dato`. Con un documento nuovo
+// cambia l'ultimo dato, quindi nasce una previsione nuova e quella di prima resta com'era.
+export const forecastKey = (f) => `${f.until}|${f.from}`;
+export function freeze(f, accounts) {
+  return { until: f.until, from: f.from, end: round(f.end), low: round(f.low), high: round(f.high), accounts,
+    months: Object.fromEntries(f.months.filter((m) => !m.sure).map((m) => [m.month, m.value])) };
+}
+
+// Saldo vero a una data, se i documenti di tutti quei conti la coprono.
+export function trueBalance(date, balances, txs, accounts = Object.keys(balances)) {
+  let sum = 0;
+  for (const k of accounts) {
+    const b = balances[k];
+    if (!b || date > b.date || date < b.since) return null;
+    sum += b.balance - txs.filter((t) => accountKey(t) === k && t.date > date && t.date <= b.date).reduce((a, t) => a + t.amount, 0);
+  }
+  return accounts.length ? round(sum) : null;
+}
+
+/**
+ * Previsioni rifatte oggi fingendo di essere alla fine di ogni estratto conto, con i soli dati arrivati fino ad allora.
+ * Servono finché non ce ne sono abbastanza di salvate. `max`: quante, partendo dalle più recenti.
+ */
+export function replay({ txs, statements, balances, choices = {}, max = 6 }) {
+  const ends = [...new Set(Object.values(statements || {}).map((s) => s.endDate))].sort(), out = [];
+  // "Conta ancora" è una correzione di oggi: allora non c'era.
+  const then = Object.fromEntries(Object.entries(choices).filter(([, v]) => v === 'no'));
+  for (let i = ends.length - 2; i >= 0 && out.length < max; i--) {
+    const from = ends[i], until = ends[i + 1], known = txs.filter((t) => t.date <= from);
+    const b = knownBalances(Object.fromEntries(Object.entries(statements).filter(([, s]) => s.endDate <= from)), known), keys = Object.keys(b);
+    if (trueBalance(until, balances, txs, keys) == null) continue;
+    const f = forecast({ txs: known, series: recurring(known, Object.fromEntries(keys.map((k) => [k, b[k].date])), then), balances: b, today: from, until });
+    if (f && !f.short && !f.left) out.push({ ...freeze(f, keys), rebuilt: true });
+  }
+  return out;
+}
+
+/**
+ * Mette ogni previsione accanto al saldo vero.
+ * @returns [{ ...previsione, actual, diff, inside, surprise, versions }] dalla più recente; una per data prevista
+ *   surprise: il movimento non ricorrente che da solo spiega almeno metà dello scarto; versions: tutte quelle fatte per la stessa data
+ */
+export function review(list, balances, txs, series = []) {
+  const usual = new Set(series.flatMap((s) => s.items.map((t) => t.id)));
+  const byDay = new Map();
+  for (const f of list) byDay.set(f.until, [...(byDay.get(f.until) || []), f]);
+  const out = [];
+  for (const [until, all] of byDay) {
+    const versions = all.sort((a, b) => (a.from < b.from ? -1 : 1)), month = `${until.slice(0, 7)}-01`;
+    // Si giudica quella fatta prima che il mese cominciasse: negli ultimi giorni è troppo facile.
+    const f = versions.filter((x) => x.from < month).at(-1) || versions[0], actual = trueBalance(until, balances, txs, f.accounts);
+    if (actual == null) continue;
+    const diff = round(actual - f.end), inside = actual >= f.low && actual <= f.high;
+    const big = inside ? null : txs.filter((t) => !usual.has(t.id) && f.accounts.includes(accountKey(t)) && t.date > f.from && t.date <= until && t.amount * diff > 0).sort((a, b) => Math.abs(b.amount) - Math.abs(a.amount))[0];
+    out.push({ ...f, actual, diff, inside, versions, surprise: big && Math.abs(big.amount) >= Math.abs(diff) / 2 && categoryKind(big.category, big.amount) !== 'escluso' ? big : null });
+  }
+  return out.sort((a, b) => (a.until < b.until ? 1 : -1));
+}
+
+// Per ogni mese, l'ultima previsione fatta prima di conoscere il saldo.
+export function pastLine(list, months) {
+  return months.map((m) => {
+    const made = list.filter((f) => f.months[m] != null).sort((a, b) => (a.from < b.from ? -1 : a.from > b.from ? 1 : !!b.rebuilt - !!a.rebuilt));
+    return made.at(-1)?.months[m] ?? null;
+  });
 }

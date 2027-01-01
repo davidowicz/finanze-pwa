@@ -24,7 +24,7 @@ import * as drive from './drive.js';
 import { CLIENT_ID, APP_VERSION } from './config.js';
 import { META_KEYS, STATE_VERSION, pack, unpack, merge, trustedBase, wrap, canon } from './sync.js';
 import { summarize, monthlySeries, phaseStats, dataBounds, GROUPS, monthKey, monthRange, investStats, investCandidates, planName, salaryStats, completeUntil, inPeriod, effDate } from './stats.js';
-import { recurring, knownBalances, forecast } from './recurring.js';
+import { recurring, knownBalances, forecast, forecastKey, freeze, replay, review, pastLine } from './recurring.js';
 import { lineChart, barChart, hBarChart, euro, monthLabel } from './charts.js';
 import { h, icon, tile, categoryLook, title, card, big, field, link, source, legend, bar, splitBar, notice, row, toggle, signed, sPct, scene } from './ui.js';
 
@@ -69,6 +69,7 @@ async function load() {
     events: await db.getMeta('events', {}), // cedole e plusvalenze accreditate
     payslips: await db.getMeta('payslips', {}),
     contracts: await db.getMeta('contracts', {}),
+    forecasts: await db.getMeta('forecasts', {}), // previsioni già mostrate, com'erano: 'data prevista|ultimo dato'
     values: await db.getMeta('values', {}), // quanto vale una voce del patrimonio, scritto a mano: 'voce|data'
     notify: await db.getMeta('notify', {}),
     issued: await db.getMeta('issued', {}), // data di emissione e periodo di ogni documento letto
@@ -190,6 +191,24 @@ const repeats = () => memo('repeats', () => {
   return recurring(state.txs, ends, state.meta.ui.recurring);
 });
 const outlook = () => memo('outlook', () => forecast({ txs: state.txs, series: repeats(), balances: balances(), slips: payslipsIn(), today: new Date().toISOString().slice(0, 10) }));
+// Previsioni salvate più, per i trimestri di prima, quelle rifatte con i dati di allora (una salvata vale di più).
+let replayed = {}; // rifarle costa: si riusano finché non cambiano movimenti, estratti o scelte
+const allForecasts = () => memo('forecasts', () => {
+  const key = [state.txs.length, Object.keys(state.meta.statements || {}).join(), JSON.stringify(state.meta.ui.recurring || {}), state.txs.reduce((a, t) => a + (t.category || '').length, 0)].join('#');
+  if (replayed.key !== key) replayed = { key, list: replay({ txs: state.txs, statements: state.meta.statements, balances: balances(), choices: state.meta.ui.recurring }) };
+  const saved = Object.values(state.meta.forecasts || {}), days = new Set(saved.map((f) => f.until));
+  return [...saved, ...replayed.list.filter((f) => !days.has(f.until))];
+});
+// La previsione appena mostrata si salva. Finché i dati sono gli stessi si aggiorna (per esempio se correggi una voce);
+// con un documento nuovo ha un'altra chiave e questa non si tocca più.
+function keepForecast() {
+  const f = state.cache.get('outlook');
+  if (!f || f.short || state.busy || (state.meta.sync.account && !state.meta.sync.at)) return; // prima che arrivino i dati da Drive sarebbe falsata
+  const key = forecastKey(f), next = freeze(f, f.accounts), { updatedAt, ...old } = state.meta.forecasts[key] || {};
+  if (canon(old) === canon(next)) return;
+  state.meta.forecasts = { ...state.meta.forecasts, [key]: { ...next, updatedAt: new Date().toISOString() } };
+  db.setMeta('forecasts', state.meta.forecasts).catch(() => {});
+}
 const toCheck = () => memo('check', () => investCandidates(state.txs));
 
 // ---------- Sezioni ----------
@@ -349,6 +368,7 @@ function render() {
   // I grafici si disegnano quando i riquadri hanno una larghezza.
   const after = state.after; state.after = null;
   after.forEach((f) => f());
+  keepForecast();
 }
 const onMount = (fn) => (state.after ? state.after.push(fn) : requestAnimationFrame(fn));
 function chart(draw) { const box = h('div', { class: 'chart' }); onMount(() => draw(box)); return box; }
@@ -926,6 +946,9 @@ function renderRecurring(main) {
   main.append(...(f && !f.short ? outlookCards(f) : [card('', title('Quanto ti resta a fine mese'), h('p', { class: 'muted' }, !f ? 'Per la previsione serve il saldo scritto in un estratto conto: caricane uno da Documenti.'
     : `L'ultimo saldo è di ${f.age} giorni fa e prima ci sono troppo pochi movimenti per arrivare fino a oggi con una stima. Carica un estratto conto più recente o altri più vecchi.`), h('button', { class: 'btn soft', onclick: () => go('documenti') }, 'Vai a Documenti'))]));
 
+  const past = pastCard(f);
+  if (past) main.append(past);
+
   // Rincari dell'ultimo anno di dati.
   const yearAgo = end ? globalThis.FinanzeExpected.addMonths(end, -12) : '';
   const raised = fixed.filter((s) => s.change && s.change.to > s.change.from && s.change.date > yearAgo);
@@ -945,15 +968,36 @@ function renderRecurring(main) {
   if (hidden) main.append(h('button', { class: 'btn soft', onclick: () => saveUi({ recurring: Object.fromEntries(Object.entries(state.meta.ui.recurring).filter(([, v]) => v !== 'no')) }) }, hidden === 1 ? 'Rimetti quella che hai tolto' : `Rimetti le ${hidden} che hai tolto`));
 }
 
+// Quanto ci ha preso: previsto e vero, uno accanto all'altro, e com'è cambiata la previsione in corso.
+function pastCard(f) {
+  const list = review(allForecasts(), balances(), state.txs, repeats()), hits = list.filter((x) => x.inside).length;
+  const now = f && !f.short ? Object.values(state.meta.forecasts).filter((x) => x.until === f.until && x.from < f.from).sort((a, b) => (a.from < b.from ? 1 : -1)) : [];
+  if (!list.length && !now.length) return null;
+  const line = (x) => row({ name: `Al ${fmtDate(x.until)}`, sub: `Previsti ${euro(tens(x.end))}${x.inside ? '' : `, ${x.diff > 0 ? 'più' : 'meno'} del previsto`}`, value: euro(x.actual), valueSub: x.inside ? 'nell\'intervallo' : signed(tens(x.diff)), valueClass: x.inside ? 'good' : 'warn', onclick: () => forecastSheet(x) });
+  return card('', title('Com\'erano andate le previsioni', list.length ? h('span', { class: 'muted small' }, `${hits} su ${list.length} nell'intervallo`) : null),
+    now.length ? h('div', { class: 'fields-in' }, h('p', { class: 'muted small' }, `Per il ${longDate(f.until)} prima dicevo:`), ...now.slice(0, 4).map((x) => field(`Con i dati al ${fmtDate(x.from)}`, `≈ ${euro(tens(x.end))}`))) : null,
+    list.length ? h('div', { class: 'rows' }, ...list.slice(0, 6).map(line)) : null,
+    note(`Ogni previsione che vedi resta salvata com'era. Quando arriva l'estratto conto compare qui accanto al saldo vero. ${list.some((x) => x.rebuilt) ? 'Per i periodi prima che le salvassi, l\'ho rifatta oggi usando solo i movimenti arrivati fino ad allora.' : ''}`));
+}
+function forecastSheet(x) {
+  const s = x.surprise;
+  openSheet(`Previsione al ${fmtDate(x.until)}`, h('div', { class: 'form' },
+    h('div', { class: 'fields-in' }, field('Saldo vero', euro(x.actual, 2)), field('Previsto', `≈ ${euro(tens(x.end))}`), field('Intervallo', `${euro(tens(x.low))} – ${euro(tens(x.high))}`), field('Con i dati al', fmtDate(x.from))),
+    s ? h('p', { class: 'callout' }, `Pesa soprattutto un movimento fuori dal solito: ${txName(s)}, ${euro(s.amount, 2)}, ${longDate(s.date)}.`) : null,
+    x.versions.length > 1 ? h('div', { class: 'fields-in' }, h('h3', { class: 'subhead' }, 'Com\'è cambiata'), ...x.versions.map((v) => field(`Con i dati al ${fmtDate(v.from)}`, `≈ ${euro(tens(v.end))}`))) : null,
+    x.rebuilt ? h('p', { class: 'muted small' }, 'Rifatta oggi con i soli movimenti arrivati fino ad allora: a quel tempo l\'app non salvava le previsioni.') : null));
+}
+
 function outlookCards(f) {
   const old = f.age > 31, amount = (v) => `${v > 0 ? '+' : ''}${euro(tens(v))}`, known = f.events.filter((e) => e.sure).length;
   const line = (sure) => f.months.map((m, i) => (sure ? m.sure : !m.sure || !f.months[i + 1] || !f.months[i + 1].sure) ? m.value : null);
-  const names = [{ name: 'Saldo vero', color: COLORS.income }, { name: 'Stima', color: COLORS.spend }];
+  const before = pastLine(allForecasts(), f.months.map((m) => (m.sure ? m.month : '')));
+  const names = [{ name: 'Saldo vero', color: COLORS.income }, { name: 'Stima', color: COLORS.spend }, { name: 'Previsto allora', color: 'var(--k-neutral)' }].slice(0, before.some((v) => v != null) ? 3 : 2);
   return [cols('c12', lead(`≈ ${euro(tens(f.end))}`, `previsti il ${longDate(f.until)}, partendo dal saldo ${old ? `di ${f.age} giorni fa` : `al ${fmtDate(f.from)}`}`,
     field('Di solito tra', `${euro(tens(f.low))} e ${euro(tens(f.high))}`), field(`Saldo vero al ${fmtDate(f.from)}`, euro(f.start, 2)), f.income ? field('Entrate regolari', amount(f.income), 'good') : null, f.fixed ? field('Uscite fisse', amount(f.fixed)) : null,
     f.invested ? field('Investimenti regolari', amount(f.invested)) : null, field('Altre spese, come al solito', amount(f.other))),
   card('main-chart', title('Saldo a fine mese', legend(names)), chart((box) => lineChart(box, { months: f.months.map((m) => m.month), height: isWide() ? 240 : 190, label: 'Saldo vero e stimato a fine mese', series: [
-    { ...names[0], area: true, values: line(true) }, { ...names[1], dash: true, values: line(false) }] })),
+    { ...names[0], area: true, values: line(true) }, { ...names[1], dash: true, values: line(false) }, ...(names[2] ? [{ ...names[2], dash: true, values: before }] : [])] })),
     note(`Parto dall'ultimo saldo scritto nei documenti e aggiungo quello che torna con regolarità${known ? ', con il netto vero per le buste paga già caricate' : ''}. Le altre spese sono stimate da periodi della stessa durata nell'ultimo anno. Restano fuori le spese e gli spostamenti straordinari, come un viaggio grande o un bonifico per investire.`))),
   f.hole ? h('p', { class: 'callout' }, `Tra l'estratto conto del ${fmtDate(f.from)} e i movimenti dal ${fmtDate(f.hole)} manca un pezzo: parto dall'estratto.`) : null,
   f.left ? h('p', { class: 'callout' }, `${f.left === 1 ? 'Un conto resta' : `${f.left} conti restano`} fuori: l'ultimo saldo è troppo vecchio per una stima.`) : null,
@@ -2574,6 +2618,7 @@ async function importJson(file) {
     if (data.meta?.ui && (data.meta.ui.updatedAt || '') > (state.meta.ui.updatedAt || '')) { state.meta.ui = data.meta.ui; await db.setMeta('ui', data.meta.ui); }
     if (data.meta?.events) { state.meta.events = { ...data.meta.events, ...state.meta.events }; await db.setMeta('events', state.meta.events); }
     if (data.meta?.payslips) { state.meta.payslips = { ...data.meta.payslips, ...state.meta.payslips }; await db.setMeta('payslips', state.meta.payslips); }
+    if (data.meta?.forecasts) { state.meta.forecasts = { ...data.meta.forecasts, ...state.meta.forecasts }; await db.setMeta('forecasts', state.meta.forecasts); }
     if (data.meta?.values) { state.meta.values = { ...data.meta.values, ...state.meta.values }; await db.setMeta('values', state.meta.values); }
     if (data.meta?.issued) { state.meta.issued = { ...data.meta.issued, ...state.meta.issued }; await db.setMeta('issued', state.meta.issued); }
     if (data.meta?.reminders) { state.meta.reminders = { ...data.meta.reminders, ...state.meta.reminders }; await db.setMeta('reminders', state.meta.reminders); }
@@ -2589,7 +2634,7 @@ async function importJson(file) {
   }
 }
 
-const BACKUP_META = ['historyCutoff', 'customCategories', 'portfolio', 'events', 'issued', 'reminders', 'payslips', 'contracts', 'values', 'splitwise', 'statements', 'ui'];
+const BACKUP_META = ['historyCutoff', 'customCategories', 'portfolio', 'events', 'issued', 'reminders', 'payslips', 'contracts', 'values', 'forecasts', 'splitwise', 'statements', 'ui'];
 const backupOf = ({ tx, rules, phases, meta }) => ({ app: APP_ID, version: 1, exportedAt: new Date().toISOString(), transactions: tx, rules, phases, meta: Object.fromEntries(BACKUP_META.map((k) => [k, meta[k]])) });
 
 async function shareFile(data, name) {
