@@ -3,6 +3,7 @@
 // l'unione. Quello che è cambiato da una parte sola passa di là, cancellazioni comprese. Senza una base
 // (prima volta su un dispositivo) non si cancella niente: si sommano le due parti.
 import { sameGroup, mergeGroups } from './splitwise.js';
+import './banks.js'; // definisce globalThis.FinanzeBanks (condiviso col service worker)
 
 export const STATE_VERSION = 1;
 const HISTORY = 300; // salvataggi precedenti ricordati nel file
@@ -100,10 +101,10 @@ function joinTx(keep, other) {
 }
 
 // Lo stesso movimento arrivato da un PDF su un dispositivo e dall'Excel sull'altro ha due ID: resta quello già su Drive
-// (stessa regola degli import: stesso importo, fonte diversa, date entro 4 giorni, un abbinamento solo).
+// (stessa regola degli import: stesso conto, stesso importo, fonte diversa, date entro 4 giorni, un abbinamento solo).
 function dropTwins(out, l, r) {
   const pool = new Map(), near = (a, b) => Math.abs(Date.parse(a.date) - Date.parse(b.date)) / 86400000;
-  const cents = (t) => Math.round(t.amount * 100);
+  const cents = (t) => `${globalThis.FinanzeBanks.accountKey(t)}|${Math.round(t.amount * 100)}`;
   for (const [id, t] of Object.entries(out)) if (!l[id] && r[id]) pool.set(cents(t), [...(pool.get(cents(t)) || []), t]);
   for (const [id, t] of Object.entries(out)) {
     if (!l[id] || r[id]) continue;

@@ -1,7 +1,7 @@
 // Service worker: tiene in cache i file dell'app così funziona anche offline.
 // I dati non passano di qui: stanno in IndexedDB.
 const VERSION = 'finanze-v31'; // insieme ad APP_VERSION in js/config.js
-importScripts('./js/expected.js'); // globalThis.FinanzeExpected
+importScripts('./js/expected.js', './js/banks.js'); // globalThis.FinanzeExpected e FinanzeBanks
 const FILES = [
   './', './index.html', './privacy.html', './manifest.webmanifest', './css/app.css', './fonts/geist.woff2',
   './js/app.js', './js/ui.js', './js/db.js', './js/sync.js', './js/config.js', './js/banks.js', './js/intesa.js', './js/intesa-pdf.js', './js/drive.js', './js/categories.js', './js/stats.js', './js/charts.js', './js/portfolio.js', './js/docnames.js', './js/payslip.js', './js/sorting.js', './js/tax.js', './js/compare.js', './js/splitwise.js', './js/md5.js', './js/expected.js', './js/periodic.js',
@@ -84,7 +84,7 @@ async function checkDocuments() {
     const early = d.status === 'prossimo';
     await self.registration.showNotification(early ? 'Finanze: documento in arrivo' : 'Finanze: documento da scaricare', {
       body: early ? `${d.label} al ${it(d.periodEnd)}: uscita presunta ${it(d.expectedOn)}.`
-        : `${d.label} al ${it(d.periodEnd)}: dovrebbe essere uscito (data stimata ${it(d.expectedOn)}). Cercalo nell'Archivio dell'app Intesa e caricalo qui.`, tag: d.key, icon: './icons/icon-192.png', badge: './icons/icon-192.png', data: { url: './#documenti' },
+        : `${d.label} al ${it(d.periodEnd)}: dovrebbe essere uscito (data stimata ${it(d.expectedOn)}). Cercalo ${self.FinanzeBanks.bankOf(d).where} e caricalo qui.`, tag: d.key, icon: './icons/icon-192.png', badge: './icons/icon-192.png', data: { url: './#documenti' },
     });
     sent[d.key] = today;
   }

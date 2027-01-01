@@ -9,8 +9,10 @@ import { compareJobs, REGIMES, LOCAL_TAX } from './compare.js';
 import { sameGroup, driveName, isSplitwiseCsv, parseSplitwise, addGroup, mergeGroups, guessMe, reconcile, houseAndTrips, tripDates, span, proposeTrips, tripCandidates, albumUrl, longDate, upgradeGroups } from './splitwise.js';
 import { md5 } from './md5.js';
 import { readDates, dateKey, hasDates, DATES_READER } from './periodic.js';
+import './banks.js'; // definisce globalThis.FinanzeBanks (anche questo condiviso)
 import './expected.js'; // definisce globalThis.FinanzeExpected (condiviso col service worker)
 // meta.reminders[serie]: avviso acceso o spento, quando e se ripeterlo (vedi reminderPref in expected.js); assente = l'app lo propone.
+const { BANKS, bankOf, accountKey, accountLabel } = globalThis.FinanzeBanks;
 const expectedDocs = () => globalThis.FinanzeExpected.expectedDocs(state.meta.issued);
 const prefOf = (series) => globalThis.FinanzeExpected.reminderPref(state.meta.reminders, series);
 const remindOn = (d, pref = prefOf(d.series)) => globalThis.FinanzeExpected.reminderDate(d, pref);
@@ -18,7 +20,6 @@ const dueDocs = () => expectedDocs().filter((d) => prefOf(d.series).on !== false
 const proposals = () => [...new Set(expectedDocs().map((d) => d.series))].filter((s) => prefOf(s).on === undefined);
 import { CATEGORIES, UNCATEGORIZED, DEFAULT_RULES, INVEST_CATEGORIES, KIND_LABELS, categorize, categoryKind, matchesRule, addCustomCategories, removeCustomCategory, customCategories } from './categories.js';
 import * as drive from './drive.js';
-import './banks.js'; // definisce globalThis.FinanzeBanks
 import { CLIENT_ID, APP_VERSION } from './config.js';
 import { META_KEYS, STATE_VERSION, pack, unpack, merge, trustedBase, wrap, canon } from './sync.js';
 import { summarize, monthlySeries, phaseStats, dataBounds, GROUPS, monthKey, monthRange, investStats, investCandidates, salaryStats, completeUntil, inPeriod, effDate } from './stats.js';
@@ -634,7 +635,7 @@ function monthSoFar() {
 const DOC_KINDS = [['estratto', 'Estratti conto', 'Movimenti'], ['busta', 'Buste paga', 'Lavoro'], ['rendiconto', 'Rendiconti titoli', 'Investimenti'], ['splitwise', 'Splitwise', 'Casa, Viaggi']];
 function documents() {
   const out = [];
-  for (const s of Object.values(state.meta.statements || {})) out.push({ kind: 'estratto', type: 'Estratto conto', name: `Estratto conto al ${fmtDate(s.endDate)}`, used: 'Movimenti', date: s.endDate, state: 'Letto', ok: true });
+  for (const s of Object.values(state.meta.statements || {})) out.push({ kind: 'estratto', type: 'Estratto conto', name: `Estratto conto${accountLabel(s)} al ${fmtDate(s.endDate)}`, used: 'Movimenti', date: s.endDate, state: 'Letto', ok: true });
   for (const p of Object.values(state.meta.portfolio || {})) out.push({ kind: 'rendiconto', type: 'Rendiconto titoli', name: `Rendiconto titoli al ${fmtDate(p.periodEnd)}`, used: 'Investimenti', date: p.periodEnd, state: 'Letto', ok: true });
   for (const e of Object.values(state.meta.events || {})) out.push({ kind: 'eventi', type: 'Cedole e plusvalenze', name: `Cedole e plusvalenze del ${fmtDate(e.date)}`, used: 'Investimenti', date: e.date, state: 'Letto', ok: true });
   for (const p of Object.values(state.meta.payslips || {})) out.push({ kind: 'busta', type: 'Busta paga', name: `Busta paga ${p.kind === 'mensile' ? monthName(p.month) : `${p.kind} ${p.month.slice(0, 4)}`}`, sub: p.employer ? cap(employerFolder(p.employer)) : '', used: p.tfrFund || p.pension || p.pensionEmployer ? 'Lavoro, Investimenti' : 'Lavoro', date: `${p.month}-28`, state: p.gross != null ? 'Letta' : 'Solo archiviata', ok: p.gross != null });
@@ -681,9 +682,9 @@ function renderDocs(main) {
   main.append(drop, state.report);
 
   const all = documents(), st = statementsSummary(), pf = portfolio();
-  const check = [...dueDocs().map((d) => [`${d.label} al ${fmtDate(d.periodEnd)}`, `Uscita presunta ${fmtDate(d.expectedOn)}: cercalo nell'Archivio dell'app Intesa e caricalo qui`, d.status === 'manca' ? 'In ritardo' : 'Da caricare']),
-    ...st.gaps.map((g) => [`Estratto conto dal ${fmtDate(g.from)} al ${fmtDate(g.to)}`, `Il saldo passa da ${euro(g.fromBalance, 2)} a ${euro(g.toBalance, 2)}`, 'Manca']),
-    ...(pf?.gaps || []).map((g) => [`Rendiconto titoli dal ${fmtDate(g.from)} al ${fmtDate(g.to)}`, 'Scaricalo dall\'Archivio dell\'app Intesa', 'Manca'])];
+  const check = [...dueDocs().map((d) => [`${d.label} al ${fmtDate(d.periodEnd)}`, `Uscita presunta ${fmtDate(d.expectedOn)}: cercalo ${bankOf(d).where} e caricalo qui`, d.status === 'manca' ? 'In ritardo' : 'Da caricare']),
+    ...st.gaps.map((g) => [`Estratto conto${accountLabel(g)} dal ${fmtDate(g.from)} al ${fmtDate(g.to)}`, `Il saldo passa da ${euro(g.fromBalance, 2)} a ${euro(g.toBalance, 2)}`, 'Manca']),
+    ...(pf?.gaps || []).map((g) => [`Rendiconto titoli dal ${fmtDate(g.from)} al ${fmtDate(g.to)}`, `Cercalo ${BANKS.intesa.where}`, 'Manca'])];
   const docRow = (name, sub, status, cls) => h('div', { class: 'row doc-row' }, h('span', { class: 'doc-icon', 'aria-hidden': 'true' }, icon('doc', 20)), h('span', { class: 'row-main' }, h('span', { class: 'row-name' }, name), sub ? h('span', { class: 'row-sub' }, sub) : null), h('span', { class: `doc-state ${cls}` }, status));
   if (check.length) main.append(card('', title('Da controllare'), h('div', { class: 'rows' }, ...check.map(([n, s, x]) => docRow(n, s, x, 'warn')))));
 
@@ -1312,7 +1313,7 @@ function txForm(t, preset) {
     h('div', { class: 'tx-detail' },
       h('div', { class: 'wrap' }, t.op),
       t.details ? h('div', { class: 'muted small wrap' }, t.details) : null,
-      t.bankCategory ? h('div', { class: 'muted small' }, `Categoria di Intesa: ${t.bankCategory}`) : null,
+      t.bankCategory ? h('div', { class: 'muted small' }, `Categoria della banca: ${t.bankCategory}`) : null,
       src && t.category ? h('div', { class: 'muted small' }, `Categoria ${src}`) : null,
       sw ? h('div', { class: 'muted small' }, `Splitwise, ${sw.group.name}: “${sw.row.desc}”, ${euro(sw.row.cost, 2)}. ${sw.role === 'pareggio' ? 'È un pareggio: non conta come spesa.' : `Conta solo la tua quota, in “${sw.category}”.`}`) : null),
     h('label', {}, 'Categoria', cat), nc.box,
@@ -2014,9 +2015,13 @@ async function uploadPending() {
 function statementsSummary() {
   const list = Object.values(state.meta.statements || {}).sort((a, b) => (a.endDate < b.endDate ? -1 : 1));
   const gaps = [];
-  for (let i = 1; i < list.length; i++) {
-    if (list[i].startDate > list[i - 1].endDate || Math.abs(list[i].start - list[i - 1].end) > 0.005) {
-      gaps.push({ from: list[i - 1].endDate, to: list[i].startDate, fromBalance: list[i - 1].end, toBalance: list[i].start });
+  // Ogni conto ha la sua serie di saldi: si confrontano solo gli estratti dello stesso conto.
+  const last = new Map();
+  for (const s of list) {
+    const k = accountKey(s), prev = last.get(k);
+    last.set(k, s);
+    if (prev && (s.startDate > prev.endDate || Math.abs(s.start - prev.end) > 0.005)) {
+      gaps.push({ bank: s.bank, account: s.account, from: prev.endDate, to: s.startDate, fromBalance: prev.end, toBalance: s.start });
     }
   }
   return { list, gaps };
@@ -2025,12 +2030,13 @@ function statementsSummary() {
 // Unisce movimenti nuovi a quelli presenti.
 // 1. Stesso id = stesso movimento (stesso file o stesso periodo riscaricato).
 // 2. Tra fonti diverse (Excel e PDF descrivono lo stesso movimento con testi e date leggermente diversi):
-//    stesso importo e date entro 4 giorni = stesso movimento. Ogni movimento presente si abbina una volta sola.
+//    stesso conto, stesso importo e date entro 4 giorni = stesso movimento. Ogni movimento presente si abbina una volta sola.
 async function mergeTransactions(incoming) {
   const existing = new Set(state.txs.map((t) => t.id));
   const pool = new Map();
+  const poolKey = (t) => `${accountKey(t)}|${Math.round(t.amount * 100)}`;
   for (const t of state.txs) {
-    const k = Math.round(t.amount * 100);
+    const k = poolKey(t);
     if (!pool.has(k)) pool.set(k, []);
     pool.get(k).push(t);
   }
@@ -2041,7 +2047,7 @@ async function mergeTransactions(incoming) {
   const now = new Date().toISOString();
   for (const t of incoming) {
     if (existing.has(t.id)) { dup++; continue; }
-    const cands = (pool.get(Math.round(t.amount * 100)) || []).filter((x) => x.source !== t.source && !used.has(x.id)
+    const cands = (pool.get(poolKey(t)) || []).filter((x) => x.source !== t.source && !used.has(x.id)
       && Math.abs(Date.parse(x.date) - Date.parse(t.date)) <= 4 * dayMs);
     if (cands.length) {
       cands.sort((a, b) => Math.abs(Date.parse(a.date) - Date.parse(t.date)) - Math.abs(Date.parse(b.date) - Date.parse(t.date)));
@@ -2201,7 +2207,7 @@ async function importPdfs(files, { fromDrive = false, sorting = false } = {}) {
         if (inPayslips(f)) { payslips++; await queue(f, null, doc, 'busta-paga', { ...byHand }); continue; }
         if (sorting) left.push(f);
         if (bytes) unknown.push({ name: f.name, bytes });
-        rows.push({ file: f.name, label: '', key: '9998', text: 'non riconosciuto: non è un estratto conto, un rendiconto titoli o una busta paga leggibile', bad: true });
+        rows.push({ file: f.name, label: '', key: '9998', text: type === 'poste' ? 'sembra un documento di Poste Italiane: l\'app non lo sa ancora leggere' : 'non riconosciuto: non è un estratto conto, un rendiconto titoli o una busta paga leggibile', bad: true });
         continue;
       }
       const r = await parseIntesaPdf(doc, lib);
@@ -2212,7 +2218,8 @@ async function importPdfs(files, { fromDrive = false, sorting = false } = {}) {
       }
       await queue(f, bytes, doc, type, r);
       const { fresh, dup, crossDup } = await mergeTransactions(r.transactions);
-      state.meta.statements[`${r.statementNo}|${r.endDate}`] = { statementNo: r.statementNo, startDate: r.startDate, endDate: r.endDate, start: r.start, end: r.end, n: r.transactions.length, file: f.name };
+      const own = accountKey(r) !== 'intesa';
+      state.meta.statements[`${own ? `${accountKey(r)}|` : ''}${r.statementNo}|${r.endDate}`] = { ...(own ? { bank: r.bank, account: r.account } : {}), statementNo: r.statementNo, startDate: r.startDate, endDate: r.endDate, start: r.start, end: r.end, n: r.transactions.length, file: f.name };
       added += fresh.length; dupTot += dup; crossTot += crossDup; uncat += fresh.filter((t) => !t.category).length;
       rows.push({ file: f.name, label, key: r.endDate, text: fresh.length ? `${fresh.length} nuovi${crossDup ? `, ${crossDup} già arrivati dall'Excel` : ''}` : 'già importato' });
       state.meta.imports.push({ at: new Date().toISOString(), file: f.name, added: fresh.length, duplicates: dup + crossDup });

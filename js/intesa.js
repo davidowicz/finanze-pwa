@@ -6,6 +6,8 @@
 // Il parser riconosce la riga di intestazione da solo e tollera anche il formato vecchio
 // (Data contabile | Data valuta | Descrizione | Accrediti | Addebiti).
 
+import './banks.js'; // definisce globalThis.FinanzeBanks (condiviso col service worker)
+
 const HEADER_SYNONYMS = {
   date: ['data', 'data contabile', 'data operazione', 'data registrazione'],
   valueDate: ['data valuta'],
@@ -20,6 +22,7 @@ const HEADER_SYNONYMS = {
   credit: ['accrediti', 'avere', 'entrate', 'accredito'],
 };
 
+export const POSTE_RE = /\b(banco ?posta|postepay|poste italiane|poste vita)\b/i;
 const norm = (s) => String(s ?? '').trim().toLowerCase().replace(/\s+/g, ' ');
 
 function findHeader(rows) {
@@ -93,7 +96,8 @@ export function normText(s) {
 // di occorrenza: scaricando di nuovo lo stesso periodo i contatori tornano uguali.
 export function baseKey(t) {
   const text = normText(`${t.op} ${t.details}`).replace(/[^A-Z0-9]/g, '');
-  return `${t.date}|${Math.round(t.amount * 100)}|${text}`;
+  const key = `${t.date}|${Math.round(t.amount * 100)}|${text}`, account = globalThis.FinanzeBanks.accountKey(t);
+  return account === 'intesa' ? key : `${account}|${key}`;
 }
 
 export function assignIds(txs) {
@@ -119,6 +123,8 @@ export function parseIntesaWorkbook(data, XLSX) {
     const rows = XLSX.utils.sheet_to_json(wb.Sheets[name], { header: 1, raw: true, defval: null, blankrows: false });
     const h = findHeader(rows);
     if (h < 0) { lastError = 'Non trovo la riga con le intestazioni (Data, Importo...).'; continue; }
+    // Le righe sopra la tabella dicono di chi è il file: uno di Poste non va preso per un conto Intesa.
+    if (rows.slice(0, h).some((r) => (r || []).some((c) => POSTE_RE.test(String(c ?? ''))))) throw new Error('Sembra un file di Poste Italiane: l\'app non lo sa ancora leggere.');
     const col = mapColumns(rows[h]);
     if (col.date == null || (col.amount == null && col.debit == null && col.credit == null)) {
       lastError = 'Colonne Data o Importo non riconosciute.';

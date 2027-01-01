@@ -7,6 +7,7 @@
 //   fondo pensione/                         adesione a Fon.Te., con il suo nome
 //   investimenti/sottoscrizioni e certificati/, valutazioni portafoglio/, costi e oneri/, altro/
 import { pdfLines } from './intesa-pdf.js';
+import './banks.js'; // definisce globalThis.FinanzeBanks (condiviso col service worker)
 import { MONTHS, payslipTarget, certificateTarget } from './payslip.js';
 
 const MONTH_RE = MONTHS.join('|');
@@ -35,7 +36,7 @@ function firstDate(text, re) {
 export async function driveTarget(doc, type, parsed, isinNames = {}, originalName = 'documento.pdf') {
   if (type === 'estratto-conto') {
     const [y, m, d] = parsed.endDate.split('-');
-    return { folder: ['estratti conto'], name: `${d}-${m}-${y}_Estratto conto.pdf`, label: 'estratto conto' };
+    return { folder: ['estratti conto'], name: `${d}-${m}-${y}_Estratto conto${globalThis.FinanzeBanks.accountLabel(parsed)}.pdf`, label: 'estratto conto' };
   }
   if (type === 'adesione-fondo-pensione') return { folder: ['fondo pensione'], name: originalName, label: 'adesione al fondo pensione' };
   if (type === 'busta-paga') return payslipTarget(parsed);

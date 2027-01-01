@@ -12,6 +12,7 @@ I dati stanno sui tuoi dispositivi (IndexedDB) e nel tuo Google Drive, che li ti
 | `js/app.js` | Schermate (Home, Movimenti, Documenti, sezioni, Impostazioni), import ed export |
 | `js/ui.js` | Pezzi dell'interfaccia: icone, riquadri, righe, barre, illustrazioni dei viaggi |
 | `fonts/` | Carattere Geist (Vercel, licenza OFL), salvato qui per funzionare offline |
+| `js/banks.js` | Banche conosciute e conti distinti: dove cercare i documenti, quali movimenti ed estratti stanno nello stesso conto e, per chi comincia, come scaricare gli estratti (`steps`) |
 | `js/intesa-pdf.js` | Parser degli estratti conto PDF, con verifica di saldo iniziale e finale |
 | `js/intesa.js` | Parser dell'Excel Intesa, chiavi anti-doppione, suggerimento parola chiave |
 | `js/categories.js` | Categorie, regole predefinite, logica di categorizzazione |
@@ -20,7 +21,6 @@ I dati stanno sui tuoi dispositivi (IndexedDB) e nel tuo Google Drive, che li ti
 | `js/charts.js` | Grafici SVG scritti a mano |
 | `js/db.js` | Archivio IndexedDB |
 | `js/sync.js` | Unione dei dati tra dispositivi (solo logica: niente rete né schermate) |
-| `js/banks.js` | Banche conosciute e, per chi comincia, come scaricare gli estratti conto (`steps`) |
 | `privacy.html` | Informativa privacy e condizioni: Google la chiede per pubblicare l'accesso |
 | `js/config.js` | ID client Google dell'app, uguale per tutti gli utenti |
 | `js/payslip.js` | Buste paga: riconoscimento, mese e nome del file, importi (cedolini Zucchetti, Cineca e a caselle), certificazioni uniche, confronto con il conto |

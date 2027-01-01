@@ -73,7 +73,7 @@
         if (!d) break;
         const expectedOn = addDays(periodEnd, d.usual);
         const status = today < expectedOn ? 'prossimo' : today > addDays(periodEnd, d.max + LATE_MARGIN) ? 'manca' : 'disponibile';
-        found.push({ key: `${series}|${periodEnd}`, series, label: last.label, periodEnd, months, expectedOn, min: d.min, max: d.max, n: d.n, sameMonth: d.sameMonth, status });
+        found.push({ key: `${series}|${periodEnd}`, series, label: last.label, bank: last.bank, periodEnd, months, expectedOn, min: d.min, max: d.max, n: d.n, sameMonth: d.sameMonth, status });
         if (status === 'prossimo') break;
       }
       // Serie finita (es. un piano chiuso): due documenti di fila mai arrivati, mentre altri più recenti sì.

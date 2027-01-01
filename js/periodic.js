@@ -2,6 +2,7 @@
 // Non conosce i singoli calendari: la cadenza la ricava expected.js confrontando i documenti letti.
 import { pdfLines, INVEST_DOC_LABELS } from './intesa-pdf.js';
 import { MONTHS } from './payslip.js';
+import './banks.js'; // definisce globalThis.FinanzeBanks (condiviso col service worker)
 
 export const DATES_READER = 1; // da alzare se cambia la lettura: alla sincronizzazione i PDF si rileggono
 const LABELS = { 'estratto-conto': 'Estratto conto', 'rendiconto-titoli': 'Rendiconto titoli', 'eventi-titoli': 'Cedole e plusvalenze', 'conferma-fondi': 'Riepilogo PAC',
@@ -21,7 +22,7 @@ const monthsIn = (a, b) => Math.max(1, Math.round((Date.parse(b) - Date.parse(a)
 
 /**
  * @param {string} type    tipo da detectPdfType
- * @param {object} parsed  { startDate, endDate } o { periodStart, periodEnd } se il documento è già stato letto
+ * @param {object} parsed  { startDate, endDate } o { periodStart, periodEnd } se il documento è già stato letto; bank e account se non è di Intesa
  * @returns {{series, label, isin, periodEnd, months, issued}|null}  periodEnd è null se il documento non è periodico
  */
 export function docDates(lines, type, parsed) {
@@ -36,7 +37,8 @@ export function docDates(lines, type, parsed) {
   const issued = dates[0] || null;
   if (!periodEnd && !issued) return null;
   const isin = type === 'conferma-fondi' ? (text.match(ISIN) || [])[0] || null : null;
-  return { series: isin ? `${type}|${isin}` : type, label: LABELS[type] || INVEST_DOC_LABELS[type], isin, periodEnd, months, issued };
+  const { accountKey, accountLabel } = globalThis.FinanzeBanks, other = accountKey(parsed) !== 'intesa';
+  return { series: `${other ? `${accountKey(parsed)}|` : ''}${type}${isin ? `|${isin}` : ''}`, label: `${LABELS[type] || INVEST_DOC_LABELS[type]}${accountLabel(parsed)}`, ...(other ? { bank: parsed.bank } : {}), isin, periodEnd, months, issued };
 }
 
 export const readDates = async (doc, type, parsed) => (hasDates(type) ? docDates(await pdfLines(doc), type, parsed) : null);

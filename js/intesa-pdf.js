@@ -5,7 +5,7 @@
 //   Data Operazione | Data Valuta | Descrizione (prima riga) | Addebiti | Accrediti
 // con le righe successive della descrizione rientrate sotto "Descrizione".
 // Ogni estratto ha saldo iniziale e finale: il parser li legge e verifica che la somma dei movimenti torni.
-import { assignIds } from './intesa.js';
+import { assignIds, POSTE_RE } from './intesa.js';
 import { isPayslip, certificateYear } from './payslip.js';
 
 const DATE = /^\d{2}\.\d{2}\.\d{4}$/;
@@ -84,6 +84,7 @@ export async function detectPdfType(doc) {
   if (certificateYear(text)) return 'certificazione-unica';
   if (isPayslip(text)) return 'busta-paga';
   if (/FON\.?TE\b|fondofonte/i.test(text) && /modulo di adesione/i.test(text)) return 'adesione-fondo-pensione';
+  if (POSTE_RE.test(text)) return 'poste'; // riconosciuto ma non ancora letto
   return 'altro';
 }
 
