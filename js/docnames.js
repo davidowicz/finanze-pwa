@@ -18,7 +18,7 @@ const ISIN_RE = /\b((?:LU|IT|IE|XS|FR|DE|NL)[A-Z0-9]{9}\d)\b/g;
 
 // Solo lettere, cifre, spazi e . _ - : il nome resta valido su Windows, Android e Drive.
 export const safeName = (s) => s.replace(/[^\p{L}\p{N} ._-]+/gu, ' ').replace(/\s+/g, ' ').trim();
-const pretty = (n) => n.split(' ').map((w) => (/\d/.test(w) || w.length <= 3 ? w : w.charAt(0) + w.slice(1).toLowerCase())).join(' ');
+export const pretty = (n) => n.split(' ').map((w) => (/\d/.test(w) || w.length <= 3 ? w : w.charAt(0) + w.slice(1).toLowerCase())).join(' ');
 
 function firstDate(text, re) {
   const m = text.match(re);

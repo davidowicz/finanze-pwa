@@ -2,14 +2,18 @@ import * as db from './db.js';
 import { parseIntesaWorkbook, suggestKeyword, normText } from './intesa.js';
 import { parseIntesaPdf, openPdf, pdfLines, detectPdfType, INVEST_DOC_LABELS } from './intesa-pdf.js';
 import { parseRendicontoTitoli, portfolioStats, parseEventiTitoli, eventKey, investIncome } from './portfolio.js';
-import { driveTarget, finalName } from './docnames.js';
+import { driveTarget, finalName, pretty as fundName } from './docnames.js';
 import { payslipPeriod, payslipTarget, isArchivedPayslip, periodFromName, payslipAmounts, payslipEmployer, employerFolder, matchesEmployer, payslipKey, payslipRows, sameSlipEmployer, certificateYear, READER, monthName, validMonth, PAYSLIP_KINDS } from './payslip.js';
 import { MANAGED, stamp, maybeMisplaced, sortPlan } from './sorting.js';
 import { compareJobs, REGIMES, LOCAL_TAX } from './compare.js';
 import { sameGroup, driveName, isSplitwiseCsv, parseSplitwise, addGroup, mergeGroups, guessMe, reconcile, houseAndTrips, tripDates, span, proposeTrips, tripCandidates, albumUrl, longDate, upgradeGroups } from './splitwise.js';
 import { md5 } from './md5.js';
+import { readDates, dateKey, hasDates, DATES_READER } from './periodic.js';
 import './expected.js'; // definisce globalThis.FinanzeExpected (condiviso col service worker)
-const expectedDocs = () => globalThis.FinanzeExpected.expectedDocs(state.meta);
+// meta.reminders[serie]: true = avvisami, false = non mi interessa, assente = l'app lo propone.
+const expectedDocs = () => globalThis.FinanzeExpected.expectedDocs(state.meta.issued);
+const dueDocs = () => expectedDocs().filter((d) => d.status !== 'prossimo' && state.meta.reminders[d.series] !== false);
+const proposals = () => [...new Set(expectedDocs().map((d) => d.series))].filter((s) => state.meta.reminders[s] === undefined);
 import { CATEGORIES, UNCATEGORIZED, DEFAULT_RULES, INVEST_CATEGORIES, KIND_LABELS, categorize, categoryKind, matchesRule, addCustomCategories, removeCustomCategory, customCategories } from './categories.js';
 import * as drive from './drive.js';
 import { summarize, monthlySeries, phaseStats, dataBounds, GROUPS, monthKey, monthRange, investStats, investCandidates, salaryStats, completeUntil, inPeriod, effDate } from './stats.js';
@@ -57,6 +61,8 @@ async function load() {
     payslips: await db.getMeta('payslips', {}),
     contracts: await db.getMeta('contracts', {}),
     notify: await db.getMeta('notify', {}),
+    issued: await db.getMeta('issued', {}), // data di emissione e periodo di ogni documento letto
+    reminders: await db.getMeta('reminders', {}),
     splitwise: await db.getMeta('splitwise', { me: '', count: true, groups: [] }),
     ui: await db.getMeta('ui', {}), // sezioni: ordine e quali sono spente
   };
@@ -393,7 +399,9 @@ function renderHome(main) {
 function todoList() {
   const out = [], n = uncategorized().length, cfg = state.meta.drive;
   if (n) out.push(notice(`${plural(n, 'movimento', 'movimenti')} da sistemare`, () => toList({ only: 'uncat' })));
-  for (const d of expectedDocs().filter((x) => x.status !== 'prossimo')) out.push(notice(`${d.label} al ${fmtDate(d.periodEnd)} da caricare`, () => go('documenti')));
+  for (const d of dueDocs()) out.push(notice(`${d.label} al ${fmtDate(d.periodEnd)} da caricare`, () => go('documenti')));
+  const offer = proposals().length;
+  if (offer) out.push(notice(offer === 1 ? 'Vuoi un avviso quando esce un documento?' : `Vuoi un avviso quando escono ${offer} documenti?`, () => { go('documenti'); document.getElementById('next-docs')?.scrollIntoView(); }));
   if (toCheck().length && isOn(sectionById('investimenti'))) out.push(notice(toCheck().length === 1 ? 'Un bonifico grande da controllare' : `${toCheck().length} bonifici grandi da controllare`, () => { go('investimenti'); document.getElementById('invest-check')?.scrollIntoView(); }));
   if (state.meta.splitwise.groups.length && !state.meta.splitwise.me) out.push(notice('Scegli chi sei su Splitwise', () => toSettings('splitwise')));
   if (cfg.clientId && cfg.folder && (!cfg.lastSync || Date.now() - Date.parse(cfg.lastSync) > 7 * 86400000)) out.push(notice('Cerca documenti nuovi su Drive', syncNow));
@@ -612,10 +620,9 @@ function renderDocs(main) {
   main.append(drop, state.report);
 
   const all = documents(), st = statementsSummary(), pf = portfolio();
-  const check = [...expectedDocs().filter((d) => d.status !== 'prossimo').map((d) => [`${d.label} al ${fmtDate(d.periodEnd)}`, 'Scaricalo dall\'Archivio dell\'app Intesa e caricalo qui', d.status === 'manca' ? 'In ritardo' : 'Da caricare']),
+  const check = [...dueDocs().map((d) => [`${d.label} al ${fmtDate(d.periodEnd)}`, `Uscita presunta ${fmtDate(d.expectedOn)}: cercalo nell'Archivio dell'app Intesa e caricalo qui`, d.status === 'manca' ? 'In ritardo' : 'Da caricare']),
     ...st.gaps.map((g) => [`Estratto conto dal ${fmtDate(g.from)} al ${fmtDate(g.to)}`, `Il saldo passa da ${euro(g.fromBalance, 2)} a ${euro(g.toBalance, 2)}`, 'Manca']),
     ...(pf?.gaps || []).map((g) => [`Rendiconto titoli dal ${fmtDate(g.from)} al ${fmtDate(g.to)}`, 'Scaricalo dall\'Archivio dell\'app Intesa', 'Manca'])];
-  const next = expectedDocs().filter((d) => d.status === 'prossimo');
   const docRow = (name, sub, status, cls) => h('div', { class: 'row doc-row' }, h('span', { class: 'doc-icon', 'aria-hidden': 'true' }, icon('doc', 20)), h('span', { class: 'row-main' }, h('span', { class: 'row-name' }, name), sub ? h('span', { class: 'row-sub' }, sub) : null), h('span', { class: `doc-state ${cls}` }, status));
   if (check.length) main.append(card('', title('Da controllare'), h('div', { class: 'rows' }, ...check.map(([n, s, x]) => docRow(n, s, x, 'warn')))));
 
@@ -634,7 +641,34 @@ function renderDocs(main) {
       h('tbody', {}, ...shown.map((d) => h('tr', {}, h('td', { class: 'strong' }, d.name, d.sub ? h('span', { class: 'muted' }, `, ${d.sub}`) : null), h('td', {}, d.type), h('td', {}, d.used), h('td', { class: d.ok ? 'good strong' : 'muted' }, d.state))))))
       : h('div', { class: 'rows' }, ...shown.map((d) => docRow(d.name, d.sub || d.used, d.state, d.ok ? 'good' : 'muted'))),
     list.length > shown.length ? h('button', { class: 'btn soft', onclick: () => { state.docAll = true; render(); } }, `Mostra tutti (${list.length})`) : null));
-  if (next.length) main.append(card('', title('I prossimi in arrivo', link('Avvisami', () => toSettings('notifiche'))), h('div', { class: 'rows' }, ...next.map((d) => docRow(`${d.label} al ${fmtDate(d.periodEnd)}`, `Di solito esce entro il ${fmtDate(d.availableFrom)}`, 'Atteso', 'muted')))));
+  main.append(nextDocs());
+}
+
+// I documenti periodici riconosciuti, con l'uscita presunta ricavata da quelli passati, e l'avviso da accendere per ognuno.
+function nextDocs() {
+  const bySeries = new Map();
+  for (const d of expectedDocs()) bySeries.set(d.series, d); // l'ultimo di ogni serie: il prossimo che deve uscire
+  const list = [...bySeries.values()].sort((a, b) => (a.expectedOn < b.expectedOn ? -1 : 1)), offer = proposals();
+  const box = card('', title('I prossimi in arrivo'));
+  box.id = 'next-docs';
+  if (!list.length) { box.append(h('p', { class: 'muted' }, 'Quando avrò letto almeno due documenti dello stesso tipo ti dirò quando dovrebbe uscire il prossimo. Se sono già su Drive, tocca Sincronizza.')); return box; }
+  const row = (d) => h('label', { class: 'row doc-row' }, h('span', { class: 'doc-icon', 'aria-hidden': 'true' }, icon('doc', 20)),
+    h('span', { class: 'row-main' }, h('span', { class: 'row-name' }, `${d.label} al ${fmtDate(d.periodEnd)}`), h('span', { class: 'row-sub' }, `Uscita presunta ${fmtDate(d.expectedOn)}. ${howLong(d)}`)),
+    toggle(state.meta.reminders[d.series] === true, `Avvisami: ${d.label}`, (e) => setReminders([d.series], e.target.checked)));
+  if (offer.length) box.append(h('p', { class: 'muted small' }, 'Ho ricavato queste date dai documenti che hai già caricato. Vuoi una notifica quando dovrebbero uscire?'),
+    h('div', { class: 'btn-row' }, h('button', { class: 'btn primary', onclick: () => setReminders(offer, true) }, offer.length === 1 ? 'Avvisami' : `Avvisami per tutti e ${offer.length}`), h('button', { class: 'btn soft', onclick: () => setReminders(offer, false) }, 'No, grazie')));
+  box.append(h('div', { class: 'rows' }, ...list.map(row)), h('p', { class: 'muted small' }, notifyStatusText(state.meta.notify)));
+  return box;
+}
+function howLong(d) {
+  const range = d.min === d.max ? plural(d.max, 'giorno', 'giorni') : `${d.min}-${d.max} giorni`;
+  return d.n === 1 ? `L'altra volta: ${range} dopo la fine del periodo.` : `Le altre ${d.n} volte${d.sameMonth ? ` a ${monthName(d.periodEnd.slice(0, 7)).split(' ')[0]}` : ''}: ${range} dopo la fine del periodo.`;
+}
+async function setReminders(series, on) {
+  for (const s of series) state.meta.reminders[s] = on;
+  await db.setMeta('reminders', state.meta.reminders);
+  if (on && 'Notification' in window) await enableNotifications();
+  render();
 }
 
 // ---------- Sezioni: accendere, spegnere, riordinare ----------
@@ -1262,9 +1296,12 @@ function backupSettings() {
 }
 
 function notifySettings() {
-  const status = h('p', { class: 'muted small' }, notifyStatusText(state.meta.notify));
-  return [h('p', { class: 'muted small' }, 'Un avviso quando dovrebbe essere uscito un nuovo estratto conto o rendiconto titoli.'),
-    'Notification' in window ? h('div', { class: 'btn-row' }, h('button', { class: 'btn soft', onclick: async () => { await enableNotifications(); status.textContent = notifyStatusText(state.meta.notify); } }, state.meta.notify?.enabled ? 'Ricontrolla le notifiche' : 'Avvisami con una notifica')) : null, status];
+  const on = new Set(expectedDocs().map((d) => d.series).filter((x) => state.meta.reminders[x])).size;
+  return [h('p', { class: 'muted small' }, 'L\'app legge le date dei documenti già caricati, ne ricava ogni quanto escono e ti avvisa quando dovrebbe essere uscito il prossimo.'),
+    h('p', { class: 'small' }, on ? `Avvisi accesi per ${plural(on, 'documento', 'documenti')}.` : 'Nessun avviso acceso.'),
+    h('div', { class: 'btn-row' }, h('button', { class: 'btn soft', onclick: () => { go('documenti'); document.getElementById('next-docs')?.scrollIntoView(); } }, 'Scegli gli avvisi'),
+      on && 'Notification' in window ? h('button', { class: 'btn soft', onclick: async () => { await enableNotifications(); render(); } }, 'Ricontrolla il permesso') : null),
+    h('p', { class: 'muted small' }, notifyStatusText(state.meta.notify))];
 }
 
 function dataSettings(b) {
@@ -1321,7 +1358,7 @@ function notifyStatusText(nt = {}) {
   if (Notification.permission === 'denied') return 'Notifiche bloccate: riattivale dalle impostazioni del sito nel browser.';
   if (!nt.enabled) return 'Gli avvisi compaiono comunque nella Home quando apri l\'app.';
   return nt.periodic
-    ? 'Notifiche attive: il telefono controlla circa una volta al giorno, anche ad app chiusa, e ti avvisa quando un documento dovrebbe essere uscito.'
+    ? 'Notifiche attive anche ad app chiusa. Il momento lo decide Chrome, di solito entro un giorno se usi l\'app spesso: se non la apri per molto tempo può saltarle.'
     : 'Notifiche consentite, ma il controllo in background non è disponibile: installa l\'app sulla schermata Home (Chrome) e riprova. Intanto gli avvisi compaiono quando la apri.';
 }
 
@@ -1536,16 +1573,20 @@ async function syncDrive() {
     const todo = files.filter((f) => (isArchivedPayslip(f.name) && cfg.slips[f.id] !== slipMark(f)) || cfg.files[f.id] !== (f.md5Checksum || f.modifiedTime)
       || (maybeEvents(f) && cfg.events[f.id] !== (f.md5Checksum || f.modifiedTime))
       || (sorting && maybeMisplaced(f) && cfg.sorted[f.id] !== stamp(f)));
+    cfg.dates = cfg.dates || {};
+    const undated = files.filter((f) => !todo.includes(f) && f.path[0] !== 'buste paga' && !isArchivedPayslip(f.name) && cfg.dates[f.id] !== datesMark(f));
+    if (undated.length) await backfillDates(undated, tokenValue);
     if (!todo.length) {
+      $('#import-report')?.replaceChildren();
       cfg.lastSync = new Date().toISOString(); await db.setMeta('drive', cfg);
-      if (!groups) toast(`Drive: ${files.length} PDF nella cartella, niente di nuovo.`);
+      if (!groups) toast(undated.length ? `Drive: lette le date di ${undated.length} documenti.` : `Drive: ${files.length} PDF nella cartella, niente di nuovo.`);
       render(); return;
     }
     $('#import-report')?.replaceChildren(h('div', { class: 'report' }, `Scarico ${todo.length} PDF da Drive…`));
     const items = [];
     for (const f of todo) items.push({ name: f.name, data: await drive.downloadFile(f.id, tokenValue), _id: f.id, _v: f.md5Checksum || f.modifiedTime, _file: f });
     const auto = await importPdfs(items, { fromDrive: true, sorting });
-    for (const it of items) { cfg.files[it._id] = it._v; if (it._slip) cfg.slips[it._id] = slipMark(it._file); if (maybeEvents(it._file)) cfg.events[it._id] = it._v; }
+    for (const it of items) { cfg.files[it._id] = it._v; cfg.dates[it._id] = datesMark(it._file); if (it._slip) cfg.slips[it._id] = slipMark(it._file); if (maybeEvents(it._file)) cfg.events[it._id] = it._v; }
     cfg.lastSync = new Date().toISOString();
     await db.setMeta('drive', cfg);
     if (auto.length) {
@@ -1761,12 +1802,44 @@ function loadPdfjs() {
   return pdfjsPromise;
 }
 
+// Periodo e data di emissione di un documento della banca: servono a prevedere quando esce il prossimo.
+async function storeDates(doc, type, parsed) {
+  try {
+    const d = await readDates(doc, type, parsed);
+    if (d) state.meta.issued[dateKey(d)] = d;
+    return !!d;
+  } catch { return false; } // senza date il documento si importa lo stesso
+}
+// I riepiloghi dei PAC hanno solo l'ISIN: il nome del fondo arriva dai rendiconti titoli.
+async function saveDates() {
+  const names = isinNames();
+  for (const d of Object.values(state.meta.issued)) if (d.isin && names[d.isin]) d.label = `Riepilogo PAC ${fundName(names[d.isin])}`;
+  await db.setMeta('issued', state.meta.issued);
+}
+// PDF già importati prima che l'app leggesse le date: si rileggono una volta, solo per quelle.
+async function backfillDates(files, tokenValue) {
+  const cfg = state.meta.drive, lib = await loadPdfjs();
+  let n = 0;
+  for (const f of files) {
+    $('#import-report')?.replaceChildren(h('div', { class: 'report' }, `Leggo le date di uscita dei documenti: ${++n} di ${files.length}…`));
+    const data = await drive.downloadFile(f.id, tokenValue);
+    try {
+      const doc = await openPdf(data, lib), type = await detectPdfType(doc);
+      if (hasDates(type)) await storeDates(doc, type, null);
+    } catch { /* protetto o illeggibile: l'import lo ha già segnalato */ }
+    cfg.dates[f.id] = datesMark(f);
+  }
+  await saveDates();
+  await db.setMeta('drive', cfg);
+}
+const datesMark = (f) => `${f.md5Checksum || f.modifiedTime}|${DATES_READER}`;
+
 async function importPdfs(files, { fromDrive = false, sorting = false } = {}) {
   $('#import-report')?.replaceChildren(h('div', { class: 'report' }, `Leggo ${files.length} file…`));
   const lib = await loadPdfjs();
   state.meta.statements = state.meta.statements || {};
   const rows = [];
-  let added = 0, dupTot = 0, crossTot = 0, uncat = 0, portfolioCount = 0, eventCount = 0;
+  let added = 0, dupTot = 0, crossTot = 0, uncat = 0, portfolioCount = 0, eventCount = 0, dated = 0;
   const skipped = {}; // documenti degli investimenti riconosciuti ma non necessari, per tipo
   // PDF scelti dal telefono o dal PC, da salvare su Drive nella cartella giusta. Il nome si decide alla fine,
   // quando i rendiconti titoli dello stesso import hanno già dato un nome ai fondi.
@@ -1777,7 +1850,7 @@ async function importPdfs(files, { fromDrive = false, sorting = false } = {}) {
   const left = []; // PDF su Drive non riconosciuti: restano dove sono
   const inPayslips = (f) => sorting && f._file.path[0] === 'buste paga';
   const byHand = { month: null, kind: 'mensile', sure: false };
-  const queue = async (f, bytes, doc, type, parsed) => { if (sorting || (!fromDrive && bytes)) toArchive.push({ f, bytes, doc, type, parsed }); };
+  const queue = async (f, bytes, doc, type, parsed) => { if (doc && await storeDates(doc, type, parsed)) dated++; if (sorting || (!fromDrive && bytes)) toArchive.push({ f, bytes, doc, type, parsed }); };
   for (const f of files.sort((a, b) => a.name.localeCompare(b.name))) {
     let bytes = null;
     try {
@@ -1892,6 +1965,7 @@ async function importPdfs(files, { fromDrive = false, sorting = false } = {}) {
   await db.setMeta('imports', state.meta.imports);
   if (portfolioCount) await db.setMeta('portfolio', state.meta.portfolio);
   if (eventCount) await db.setMeta('events', state.meta.events);
+  if (dated) await saveDates();
   if (payslips) await db.setMeta('payslips', state.meta.payslips);
   render();
   const gaps = statementsSummary().gaps;
@@ -1982,6 +2056,8 @@ async function importJson(file) {
     if (data.meta?.ui && (data.meta.ui.updatedAt || '') > (state.meta.ui.updatedAt || '')) { state.meta.ui = data.meta.ui; await db.setMeta('ui', data.meta.ui); }
     if (data.meta?.events) { state.meta.events = { ...data.meta.events, ...state.meta.events }; await db.setMeta('events', state.meta.events); }
     if (data.meta?.payslips) { state.meta.payslips = { ...data.meta.payslips, ...state.meta.payslips }; await db.setMeta('payslips', state.meta.payslips); }
+    if (data.meta?.issued) { state.meta.issued = { ...data.meta.issued, ...state.meta.issued }; await db.setMeta('issued', state.meta.issued); }
+    if (data.meta?.reminders) { state.meta.reminders = { ...data.meta.reminders, ...state.meta.reminders }; await db.setMeta('reminders', state.meta.reminders); }
     if (data.meta?.statements) { state.meta.statements = { ...data.meta.statements, ...state.meta.statements }; await db.setMeta('statements', state.meta.statements); }
     await recategorizeAll();
     state.meta.imports.push({ at: new Date().toISOString(), file: file.name, added: fresh.length, duplicates: data.transactions.length - fresh.length });
@@ -1998,7 +2074,7 @@ async function exportBackup() {
   const data = {
     app: APP_ID, version: 1, exportedAt: new Date().toISOString(),
     transactions: state.txs, rules: state.rules, phases: state.phases,
-    meta: { historyCutoff: state.meta.historyCutoff, customCategories: customCategories(), portfolio: state.meta.portfolio, events: state.meta.events, payslips: state.meta.payslips, contracts: state.meta.contracts, splitwise: state.meta.splitwise, statements: state.meta.statements, ui: state.meta.ui },
+    meta: { historyCutoff: state.meta.historyCutoff, customCategories: customCategories(), portfolio: state.meta.portfolio, events: state.meta.events, issued: state.meta.issued, reminders: state.meta.reminders, payslips: state.meta.payslips, contracts: state.meta.contracts, splitwise: state.meta.splitwise, statements: state.meta.statements, ui: state.meta.ui },
   };
   const name = `finanze-backup-${new Date().toISOString().slice(0, 10)}.json`;
   const file = new File([JSON.stringify(data)], name, { type: 'application/json' });
