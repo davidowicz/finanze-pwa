@@ -160,7 +160,10 @@ export async function writeShared(id, version, doc, accessToken) {
   await api(`${UPLOAD}/files/${encodeURIComponent(id)}?uploadType=media&fields=id`, accessToken, false, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: asJson(doc) });
   return true;
 }
-export const trashShared = (id, accessToken) => api(`/files/${encodeURIComponent(id)}?fields=id`, accessToken, false, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: '{"trashed":true}' });
+// Eliminato del tutto: nel cestino l'altra persona potrebbe ancora aprirlo, versioni precedenti comprese.
+export const deleteShared = (id, accessToken) => api(`/files/${encodeURIComponent(id)}`, accessToken, null, { method: 'DELETE' });
+// Chi esce toglie anche il proprio accesso al file.
+export const quitShared = (id, person, accessToken) => api(`/files/${encodeURIComponent(id)}/permissions/${encodeURIComponent(person)}`, accessToken, null, { method: 'DELETE' });
 
 // Chi dà all'app il permesso sui soli file dell'app non vede un file creato da un altro account finché non lo sceglie, una
 // volta, nella finestra di Google (Picker). Chi ha dato l'accesso a tutto Drive non ne ha bisogno.

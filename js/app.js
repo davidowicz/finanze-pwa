@@ -1307,7 +1307,7 @@ function shareCard() {
     !s.file ? h('p', { class: 'muted' }, `Per ora lo vedi solo tu. Se ${partner()} usa l'app con il suo account, invitando ${partner()} vedrete le stesse spese.`)
       : h('p', { class: 'muted' }, state.pair.joined ? `Collegato con ${partner()}${state.pair.until ? `, movimenti fino al ${fmtDate(state.pair.until)}` : ', ancora senza movimenti'}. Si aggiorna quando sincronizzi.` : `In attesa che ${partner()} accetti l'invito.`),
     h('div', { class: 'btn-row' }, !s.file ? h('button', { class: 'btn primary', onclick: inviteDialog }, `Invita ${partner()}`) : s.role === 'a' && !state.pair.joined ? link2 : null, h('button', { class: 'btn soft', onclick: () => coupleDialog() }, 'Nomi e date')),
-    note(`Nel file in comune vanno solo le spese di queste case e di questi viaggi e i bonifici tra voi: data, descrizione breve, categoria e importo, più la data del tuo ultimo movimento. Conti, saldi, stipendi, investimenti e gli altri movimenti non escono dal tuo account. Il file sta nel Drive di chi ha mandato l'invito.`, 'Cosa vede l\'altra persona'),
+    note(`Nel file in comune vanno solo le spese di queste case e di questi viaggi e i bonifici tra voi: data, descrizione breve, categoria e importo, più la data del tuo ultimo movimento. Dopo l'invito si aggiornano da sole: i prossimi pagamenti a chi hai già confermato e i bonifici tra voi entrano senza un'altra domanda. Conti, saldi, stipendi, investimenti e gli altri movimenti non escono dal tuo account. Il file sta nel Drive di chi ha mandato l'invito.`, 'Cosa vede l\'altra persona'),
     h('button', { class: 'link', onclick: leaveCouple }, 'Smetti di dividere'));
 }
 
@@ -1348,7 +1348,7 @@ function pasteInvite() {
 function inviteDialog() {
   const email = h('input', { class: 'input', type: 'email', required: true, placeholder: 'nome@gmail.com', value: state.meta.couple.space.email || '' });
   openDialog(`Invita ${partner()}`, h('div', { class: 'form' }, h('label', {}, `Account Google di ${partner()}`, email),
-    h('p', { class: 'muted small' }, 'Vedrà le spese di queste case e di questi viaggi e i bonifici tra voi, niente altro. Creo un file nel tuo Drive e lo condivido solo con questo indirizzo; poi ti do il link da mandare.')), async () => {
+    h('p', { class: 'muted small' }, 'Vedrà le spese di queste case e di questi viaggi e i bonifici tra voi, anche quelli dei prossimi documenti, niente altro. Creo un file nel tuo Drive e lo condivido solo con questo indirizzo; poi ti do il link da mandare.')), async () => {
     const to = email.value.trim();
     if (!/^\S+@\S+\.\S+$/.test(to)) { toast('Controlla l\'indirizzo.'); return false; }
     setTimeout(() => createInvite(to));
@@ -1412,12 +1412,12 @@ async function joinCouple(id, tokenValue) {
 
 async function leaveCouple() {
   const s = state.meta.couple.space;
-  if (!confirm(`Smettere di dividere le spese con ${partner()}? ${s.file ? (s.role === 'a' ? 'Il file in comune va nel cestino del tuo Drive e sparisce anche dall\'altra app. ' : 'Le tue spese spariscono dal file in comune. ') : ''}I tuoi movimenti restano.`)) return;
+  if (!confirm(`Smettere di dividere le spese con ${partner()}? ${s.file ? (s.role === 'a' ? 'Il file in comune viene eliminato. ' : 'Le tue spese vengono tolte dal file in comune. ') : ''}I tuoi movimenti restano.`)) return;
   try {
     if (s.file) {
       const tokenValue = await driveAccess(true);
-      if (s.role === 'a') await drive.trashShared(s.file, tokenValue);
-      else { const { version, doc } = await drive.readShared(s.file, tokenValue); delete doc.people.b; if (!await drive.writeShared(s.file, version, doc, tokenValue)) throw new Error('il file è in uso: riprova tra poco.'); }
+      if (s.role === 'a') await drive.deleteShared(s.file, tokenValue);
+      else { const { version, doc } = await drive.readShared(s.file, tokenValue); delete doc.people.b; if (!await drive.writeShared(s.file, version, doc, tokenValue)) throw new Error('il file è in uso: riprova tra poco.'); await drive.quitShared(s.file, s.id, tokenValue).catch(() => {}); }
     }
   } catch (err) { if (err.status !== 404) { toast(`Non riuscito: ${err.message || err}`); return; } } // 404: il file non c'è già più
   state.meta.couple = {}; state.meta.coupleDoc = null; state.coupleError = '';
@@ -1445,6 +1445,9 @@ async function syncCouple(tokenValue) {
     if (state.coupleError) moved = true;
     state.coupleError = '';
   } catch (err) {
+    // Non più condiviso: la copia delle sue spese non resta nemmeno qui.
+    const you = state.meta.couple.space?.role === 'a' ? 'b' : 'a';
+    if (err.status === 404 && state.meta.coupleDoc?.people[you]) { const { [you]: _, ...people } = state.meta.coupleDoc.people; state.meta.coupleDoc = { ...state.meta.coupleDoc, people }; await db.setMeta('coupleDoc', state.meta.coupleDoc); }
     state.coupleError = err.status === 404 ? `Non vedo più il file in comune: ${partner()} potrebbe aver smesso di condividerlo.` : cap(String(err.message || err));
     moved = true;
   }

@@ -31,7 +31,7 @@ const byDate = (a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.id < b.
 const codes = new Map();
 const codeOf = (id) => { if (!codes.has(id)) codes.set(id, `t-${md5(new TextEncoder().encode(id)).slice(0, 16)}`); return codes.get(id); };
 // Dalla descrizione restano fuori IBAN e numeri lunghi (carte, mandati, disposizioni).
-export const safeText = (s) => String(s || '').replace(/\S*\d{5,}\S*/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60) || 'Spesa';
+export const safeText = (s) => String(s || '').replace(/\b[A-Z]{2}\d{2}(?: ?[A-Z0-9]{2,4}){4,8}\b/gi, ' ').replace(/\d{2,}(?:[ .-]\d{2,}){2,}/g, ' ').replace(/\S*\d{5,}\S*/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60) || 'Spesa';
 
 const entries = (book, kind) => Object.entries(book).filter(([k]) => k.startsWith(`${kind}|`)).map(([k, v]) => [k.slice(kind.length + 1), v]);
 

@@ -10,4 +10,4 @@ export const PROJECT_NUMBER = CLIENT_ID.split('-')[0];
 export const PICKER_KEY = '';
 
 // Versione mostrata in fondo a Impostazioni: va alzata insieme a VERSION in sw.js.
-export const APP_VERSION = 36;
+export const APP_VERSION = 37;
