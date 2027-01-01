@@ -265,13 +265,18 @@ async function syncNow() {
   await syncDrive();
 }
 
+function lastSyncText() {
+  const last = state.meta.drive.lastSync;
+  if (!last) return '';
+  return last.slice(0, 10) === new Date().toISOString().slice(0, 10) ? `Aggiornato alle ${new Date(last).toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' })}` : `Aggiornato il ${longDate(last.slice(0, 10)).replace(/ \d{4}$/, '')}`;
+}
+
 // Menu: a sinistra sul computer, in basso sul telefono.
 function renderMenus() {
   const inSection = !!sectionById(state.view);
   const todo = uncategorized().length;
   const item = (id, name, lead, badge, act = () => go(id)) => h('button', { class: `side-item ${state.view === id ? 'on' : ''}`, 'aria-current': state.view === id ? 'page' : null, onclick: act }, h('span', { class: 'side-icon' }, lead), h('span', { class: 'side-name' }, name), badge || null);
-  const last = state.meta.drive.lastSync;
-  const when = last ? (last.slice(0, 10) === new Date().toISOString().slice(0, 10) ? `Aggiornato alle ${new Date(last).toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' })}` : `Aggiornato il ${longDate(last.slice(0, 10)).replace(/ \d{4}$/, '')}`) : 'Sincronizza Drive';
+  const when = lastSyncText() || 'Sincronizza Drive';
   $('#side').replaceChildren(
     h('span', { class: 'logo' }, 'Finanze'),
     h('nav', { 'aria-label': 'Principale' },
@@ -357,6 +362,8 @@ function filled(byMonth) {
 // ---------- Home ----------
 function renderHome(main) {
   main.append(header('Home', { actions: [h('button', { class: 'icon-btn only-phone', 'aria-label': 'Impostazioni', onclick: () => go('impostazioni') }, icon('settings'))] }));
+  // Sul computer Sincronizza è già nel menu a sinistra, sul telefono sta qui.
+  main.append(h('div', { class: 'home-sync only-phone' }, h('span', { class: 'muted small' }, lastSyncText() || 'Documenti da Google Drive'), h('button', { class: 'btn fill round', onclick: syncNow }, icon('sync', 18), 'Sincronizza')));
   if (!state.txs.length) return emptyState(main);
   const s = totals();
   const max = Math.max(s.work, s.spending, 1);

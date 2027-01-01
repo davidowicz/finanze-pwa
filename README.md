@@ -102,7 +102,7 @@ Per aggiungere una sezione: una riga in `SECTIONS` (`js/app.js`) con nome, doman
 
 ## Google Drive (facoltativo)
 
-Con questa configurazione la PWA legge da sola la cartella Drive degli estratti conto: un tocco su Sincronizza (l'icona in Documenti, o la riga in fondo al menu sul computer) importa i PDF nuovi o cambiati. Una PWA non può guardare la cartella da chiusa: il controllo avviene quando la apri e tocchi Sincronizza; dopo 7 giorni dall'ultimo controllo la Home te lo ricorda.
+Con questa configurazione la PWA legge da sola la cartella Drive degli estratti conto: un tocco su Sincronizza (in Home e in Documenti sul telefono, in fondo al menu sul computer) importa i PDF nuovi o cambiati. Una PWA non può guardare la cartella da chiusa: il controllo avviene quando la apri e tocchi Sincronizza; dopo 7 giorni dall'ultimo controllo la Home te lo ricorda.
 
 1. Vai su https://console.cloud.google.com e crea un progetto, per esempio "Finanze PWA".
 2. API e servizi → Libreria → cerca "Google Drive API" → Abilita.

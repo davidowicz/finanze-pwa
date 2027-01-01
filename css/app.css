@@ -171,6 +171,7 @@ details.fold > summary, details.setting > summary { margin: -8px 0; font-size: 1
 
 /* ---------- Home ---------- */
 .home { display: contents; }
+.home-sync { order: -4; display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .home-side { display: contents; }
 .hero { background: var(--primary); color: #fff; border-radius: 24px; padding: 20px; display: flex; flex-direction: column; justify-content: space-between; gap: 18px; min-width: 0; }
 .hero-top { display: flex; flex-direction: column; gap: 2px; }
