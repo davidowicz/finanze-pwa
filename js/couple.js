@@ -15,7 +15,7 @@
 import { normText } from './intesa.js';
 import { md5 } from './md5.js';
 import { categoryKind } from './categories.js';
-import { HOUSE_LINES, purchaseDate, houseDetail, homeCategory, lineOf } from './splitwise.js';
+import { HOUSE_LINES, tripCategory, purchaseDate, houseDetail, homeCategory, lineOf } from './splitwise.js';
 import { who, regular, lastStretch } from './recurring.js';
 
 export const COUPLE_VERSION = 1;
@@ -138,14 +138,23 @@ export function together(parts) {
   return all.filter((x) => !gone.has(x));
 }
 
-/** Spese dell'altra persona che ho già nei miei gruppi Splitwise: lì sono già divise e pareggiate. */
-export function onSplitwise(items, groups, name, role) {
-  const pool = [];
-  for (const g of groups) { const i = g.members.indexOf(name); if (i >= 0 && g.type !== 'ignora') for (const r of g.rows) if (!r.payment && r.currency === 'EUR' && r.net[i] < 0) pool.push(r); }
+/**
+ * Spese e pareggi dell'altra persona che ho già nei miei gruppi Splitwise: lì sono già contati.
+ * @param paid miei bonifici già abbinati a un pareggio di Splitwise
+ */
+export function onSplitwise(items, groups, name, role, paid = []) {
+  const pool = [], moves = paid.map(({ date, amount }) => ({ date, amount, wait: 5 }));
+  for (const g of groups) { const i = g.members.indexOf(name); if (i >= 0 && g.type !== 'ignora') for (const r of g.rows) {
+    if (r.currency !== 'EUR') continue;
+    if (r.payment) { if (r.net[i]) moves.push({ date: r.date, amount: -r.net[i], wait: 15 }); } else if (r.net[i] < 0) pool.push(r);
+  } }
+  // Voli e alloggi si pagano mesi prima, ma su Splitwise spesso si scrivono durante il viaggio.
+  const fits = (y, x) => apart(y.date, x.date) <= 10 || (y.cost >= 40 && x.date < y.date && apart(y.date, x.date) <= 150 && ['Voli', 'Alloggio'].includes(tripCategory(y)));
   const used = new Set(), out = [];
   for (const x of items) {
-    if (x.kind || x.by === role) continue;
-    const r = pool.filter((y) => !used.has(y) && cents(y.cost) === cents(x.amount) && apart(y.date, x.date) <= 10).sort((a, b) => apart(a.date, x.date) - apart(b.date, x.date))[0];
+    if (x.by === role) continue;
+    const r = (x.kind ? moves.filter((y) => cents(y.amount) === cents(x.paid === role ? -x.amount : x.amount) && apart(y.date, x.date) <= y.wait)
+      : pool.filter((y) => cents(y.cost) === cents(x.amount) && fits(y, x))).filter((y) => !used.has(y)).sort((a, b) => apart(a.date, x.date) - apart(b.date, x.date))[0];
     if (r) { used.add(r); out.push(x.code); }
   }
   return out;
@@ -161,7 +170,7 @@ export function coupleView({ book, doc, txs, groups = [], me = '', rec, nameOf }
   const places = livePlaces(book, doc), mine = myShared({ ...book, space }, places, txs, links), byCode = new Map(txs.map((t) => [codeOf(t.id), t]));
   const part = myPart(book, places, mine, txs, nameOf), theirs = doc?.people?.[you] || null;
   const all = together({ [role]: part, [you]: theirs }), known = new Map(places.map((p) => [p.id, p]));
-  part.covered = onSplitwise(all, groups, me, role).sort();
+  part.covered = onSplitwise(all, groups, me, role, txs.filter((t) => links.get(t.id)?.role === 'pareggio')).sort();
   const mineCovered = new Set(part.covered), yourCovered = new Set(theirs?.covered || []);
   const share = (p, r) => (r === 'a' ? p.a ?? 50 : 100 - (p.a ?? 50)) / 100;
   let balance = 0;
@@ -177,12 +186,18 @@ export function coupleView({ book, doc, txs, groups = [], me = '', rec, nameOf }
   }
   // Ai conti dell'app arrivano come gruppi: due persone, una riga per spesa. Quelle già su Splitwise restano là.
   const trips = new Map((rec?.trips || []).map((t) => [t.id, t])), you2 = space.name || 'altra persona';
+  // Lo stesso viaggio può stare anche nei miei gruppi Splitwise: quello scelto, o l'unico in quei giorni.
+  const tripIds = {};
+  for (const p of places) if (p.type === 'viaggio') {
+    const same = [...trips.values()].filter((t) => t.from <= p.to && t.to >= p.from), id = book[`trip|${p.id}`]?.trip;
+    if (trips.has(id)) tripIds[p.id] = id; else if (!id && same.length === 1) tripIds[p.id] = same[0].id;
+  }
   const rowOf = (x) => ({ date: x.date, desc: x.desc, category: x.cat, app: x.cat || 'Casa e utenze', cost: x.amount, currency: 'EUR', net: [x.net, -x.net], payment: !!x.kind, txId: x.tx?.id, mine: x.mine, hand: !!x.hand });
   const rows = (p) => items.filter((x) => x.place?.id === p.id && !(x.by !== role && x.covered)).map(rowOf);
-  const out = places.map((p) => ({ id: `coppia-${p.id}`, place: p.id, shared: true, name: p.name, type: p.type, from: p.from, to: p.to, trip: trips.get(book[`trip|${p.id}`]?.trip) || null, members: ['', you2], mine: 0, rows: rows(p), currencies: ['EUR'] }));
+  const out = places.map((p) => ({ id: `coppia-${p.id}`, place: p.id, shared: true, name: p.name, type: p.type, from: p.from, to: p.to, trip: trips.get(tripIds[p.id]) || null, members: ['', you2], mine: 0, rows: rows(p), currencies: ['EUR'] }));
   const pays = items.filter((x) => x.kind);
   if (pays.length) out.push({ id: 'coppia', shared: true, name: you2, type: 'casa', members: ['', you2], mine: 0, rows: pays.map(rowOf), currencies: ['EUR'] });
-  return { places, items: items.reverse(), balance: r2(balance), part, groups: out.filter((g) => g.rows.length), mine, joined: !!theirs, until: theirs?.until || '' };
+  return { places, items: items.reverse(), balance: r2(balance), tripIds, part, groups: out.filter((g) => g.rows.length), mine, joined: !!theirs, until: theirs?.until || '' };
 }
 
 /** Il file da salvare: la mia parte nuova, quella dell'altra persona com'è, i luoghi uniti. */

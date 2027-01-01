@@ -1201,7 +1201,7 @@ function placeDialog(p, preset = {}) {
 // "Aggiungi una persona" da Casa o da un viaggio: se è la prima volta si dice prima chi è.
 const addPerson = (preset) => (hasCouple() ? placeDialog(null, preset) : coupleDialog(() => placeDialog(null, preset)));
 const tripPerson = (t) => {
-  const id = t.group.shared ? t.group.place : state.pair?.places.find((p) => state.meta.couple[`trip|${p.id}`]?.trip === t.id)?.id;
+  const id = t.group.shared ? t.group.place : state.pair?.places.find((p) => state.pair.tripIds[p.id] === t.id)?.id;
   return id ? h('button', { class: 'btn soft', onclick: () => go(routeOf('coppia', id)) }, icon('coppia', 20), `Con ${partner()}`)
     : h('button', { class: 'btn soft', onclick: () => addPerson({ type: 'viaggio', name: t.name, from: t.from, to: t.to, trip: t.id }) }, icon('coppia', 20), 'Aggiungi una persona');
 };
@@ -1319,7 +1319,7 @@ function renderPlace(main) {
   main.append(h('div', { class: 'lead' }, big(euro(sum(list)), `in tutto, ${placeWhen(p)}`, 'answer'), h('div', { class: 'fields' }, field('Hai pagato tu', euro(sum(mine), 2)), field(`Ha pagato ${partner()}`, euro(sum(list) - sum(mine), 2)), field('La tua parte', euro(sum(list, 'quota'), 2)))),
     ...[halfView()].filter(Boolean), ...askNotices(p.id),
     h('div', { class: 'btn-row' }, h('button', { class: 'btn fill', onclick: () => itemDialog(p) }, icon('plus', 18), 'Aggiungi una spesa'), h('button', { class: 'btn soft', onclick: () => placeDialog(p) }, 'Modifica')));
-  const split = state.meta.couple[`trip|${p.id}`] ? 'Le spese di questo viaggio che stanno su Splitwise sono nella sua pagina in Viaggi.' : '';
+  const split = state.pair.tripIds[p.id] ? 'Le spese di questo viaggio che stanno su Splitwise sono nella sua pagina in Viaggi.' : '';
   main.append(card('', title('Le spese di tutti e due'), ...(list.length ? rowsOf(list, 30).filter(Boolean) : [h('p', { class: 'muted' }, 'Ancora nessuna spesa. Arrivano dai movimenti che caricate, oppure le aggiungi a mano.')]), split ? source(split) : null));
 }
 
@@ -2134,7 +2134,7 @@ function splitwiseSettings() {
   me.value = sw.me || '';
   const count = h('input', { type: 'checkbox', checked: sw.count !== false, onchange: async () => { sw.count = count.checked; await db.setMeta('splitwise', sw); render(); } });
   const open = (state.split?.open || []).filter((o) => !o.group.shared);
-  return [note('Su Splitwise apri un gruppo, ingranaggio, “Export as spreadsheet”, e importa qui il CSV oppure mettilo su Drive nella sottocartella “splitwise”: lo legge Sincronizza. Per aggiornare un gruppo basta esportarlo di nuovo. Il file non contiene il nome del gruppo: dagli un nome tu, per esempio “Vacanza al mare.csv”, oppure scrivilo qui con Modifica: alla sincronizzazione successiva anche il file su Drive prende quel nome.', 'Come funziona'),
+  return [note('Su Splitwise apri un gruppo, ingranaggio, “Export as spreadsheet”, e importa qui il CSV oppure mettilo su Drive nella sottocartella “splitwise”: lo legge Sincronizza. Per aggiornare un gruppo basta esportarlo di nuovo. Il file è uguale per tutti i membri: lo stesso CSV vale anche per chi divide con te, ognuno sceglie il suo nome. Il file non contiene il nome del gruppo: dagli un nome tu, per esempio “Vacanza al mare.csv”, oppure scrivilo qui con Modifica: alla sincronizzazione successiva anche il file su Drive prende quel nome.', 'Come funziona'),
     h('div', { class: 'btn-row' }, h('button', { class: 'btn soft', onclick: () => file.click() }, 'Importa CSV di Splitwise'), file),
     sw.groups.length ? h('div', { class: 'form' }, h('label', {}, 'Su Splitwise sei', me),
       h('label', { class: 'check' }, count, 'Nei totali conta la mia quota, non quanto ho anticipato')) : null,
@@ -2234,11 +2234,12 @@ async function importSplitwise(files) {
       ok.push(f.name);
     } catch (err) { errors.push(`${f.name}: ${err.message || err}`); }
   }
-  if (!sw.me) sw.me = guessMe(sw.groups) || '';
+  const met = !sw.me && guessMe(sw.groups);
+  if (met) sw.me = met;
   await db.setMeta('splitwise', sw);
   render();
   const parts = [done.nuovo && `${done.nuovo} nuovi`, done.aggiornato && `${done.aggiornato} aggiornati`, done.invariato && `${done.invariato} già presenti`].filter(Boolean);
-  const text = [parts.length ? `Gruppi Splitwise: ${parts.join(', ')}.` : '', ...errors].filter(Boolean).join(' ');
+  const text = [parts.length ? `Gruppi Splitwise: ${parts.join(', ')}.` : '', met && `Ti ho riconosciuto come ${met}: se non sei tu, cambialo in Impostazioni, Splitwise.`, ...errors].filter(Boolean).join(' ');
   ($('#import-report') || $('#splitwise .setting-body'))?.append(h('div', { class: `report ${errors.length ? 'error' : ''}` }, text));
   toast(text);
   return ok;
