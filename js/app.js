@@ -600,7 +600,7 @@ async function importFiles(files) {
 
 function renderDocs(main) {
   const cfg = state.meta.drive, folderId = drive.folderIdFrom(cfg.folder), wide = isWide();
-  main.append(header('Documenti', { period: false, actions: [h('button', { class: 'icon-btn fill', 'aria-label': 'Sincronizza con Drive', title: 'Sincronizza con Drive', onclick: syncNow }, icon('sync', 20))] }));
+  main.append(header('Documenti', { period: false, actions: [h('button', { class: 'btn primary round', title: 'Cerca documenti nuovi su Drive', onclick: syncNow }, icon('sync', 18), 'Sincronizza')] }));
   const drop = h('section', { class: 'drop' },
     h('div', { class: 'drop-text' }, h('h2', {}, 'Trascina qui i tuoi documenti'), h('p', { class: 'muted' }, `PDF di Intesa, buste paga, rendiconti, gruppi di Splitwise, backup: l'app capisce cosa sono${folderId ? ' e può metterli nella cartella giusta su Drive' : ''}.`)),
     uploadButton());
