@@ -1462,7 +1462,7 @@ function driveSettings() {
       h('button', { class: 'btn soft', onclick: async () => { if (await save()) { toast('Impostazioni salvate.'); render(); } } }, 'Salva')),
     h('p', { class: 'muted small' }, me.at ? `Dati sincronizzati il ${fmtDate(me.at.slice(0, 10))} alle ${new Date(me.at).toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' })}${me.dirty ? ', poi modificati' : ''}. ${plural(Object.keys(cfg.files || {}).length, 'documento letto', 'documenti letti')}.` : 'Mai sincronizzato.'),
     me.email || cfg.account ? h('p', { class: 'muted small' }, `Account Google: ${me.email || cfg.account}. `, me.account ? 'Per usarne un altro cancella prima i dati da questo dispositivo, in “Dati presenti”.' : link('Cambia account', async () => { cfg.account = ''; await db.setMeta('drive', cfg); await drive.forgetToken(); toast('Alla prossima sincronizzazione scegli l\'account.'); render(); })) : null,
-    h('details', { open: !clientId() }, h('summary', {}, 'Avanzate'), h('div', { class: 'form' }, h('label', {}, CLIENT_ID ? 'ID client OAuth tuo, al posto di quello dell\'app' : 'ID client OAuth', own)))];
+    CLIENT_ID ? null : h('div', { class: 'form' }, h('label', {}, 'ID client OAuth', own))];
 }
 
 // Gruppi Splitwise importati: nome e tipo si correggono qui.
@@ -1620,7 +1620,7 @@ async function syncSplitwise(cfg, fid, tokenValue, rename) {
 
 // ---------- Stessi dati su tutti i dispositivi ----------
 // La logica dell'unione è in sync.js; qui: quando sincronizzare, e cosa mostrare.
-const clientId = () => state.meta.drive.clientId || CLIENT_ID;
+const clientId = () => CLIENT_ID || state.meta.drive.clientId;
 const SHARED = new Set(['tx', 'rules', 'phases', ...META_KEYS]);
 let quiet = false, changes = 0, pushTimer, queue = Promise.resolve();
 
@@ -1720,7 +1720,7 @@ async function syncOnce(ask) {
 
 // Accesso con Google e dati allineati. Restituisce false se non è riuscito (il motivo è già sullo schermo).
 async function signIn() {
-  if (!clientId()) { toast('Manca l\'ID client di Google: incollalo in Avanzate.'); toSettings('drive'); return false; }
+  if (!clientId()) { toast('Manca l\'ID client di Google: incollalo qui sotto.'); toSettings('drive'); return false; }
   const before = state.txs.length;
   toast('Sincronizzo con Google Drive…');
   try { await syncState({ ask: true }); } catch (err) { toast(`Drive: ${err.message || err}`); return false; }

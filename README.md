@@ -115,7 +115,7 @@ Google Drive fa da archivio comune: nessun server. Ogni dispositivo ha la sua co
 
 Un dato nuovo da sincronizzare si aggiunge in `pack` e `unpack` (`js/sync.js`). Se cambia il significato di quelli esistenti va alzato `STATE_VERSION`: le versioni vecchie dell'app smettono di scrivere finché non si aggiornano.
 
-**Utenti nuovi.** Chi apre l'app vuota vede solo "Accedi con Google"; poi l'app crea (o riusa) la cartella `finanze` nel suo Drive. Perché non debba indicare un ID client, mettilo in `js/config.js`. Finché il progetto Google è in "Testing" possono entrare solo gli account elencati tra gli utenti di test, al massimo 100; per aprirla a tutti serve la verifica di Google, che per l'accesso completo a Drive (scope `drive`) è impegnativa. Lo spazio nascosto (`drive.appdata`) non la richiede.
+**Utenti nuovi.** Chi apre l'app vuota vede solo "Accedi con Google"; poi l'app crea (o riusa) la cartella `finanze` nel suo Drive. L'ID client è già nel codice: nessuno deve inserire niente. Finché il progetto Google è in "Testing" possono entrare solo gli account elencati tra gli utenti di test, al massimo 100; per aprirla a tutti serve la verifica di Google, che per l'accesso completo a Drive (scope `drive`) è impegnativa. Lo spazio nascosto (`drive.appdata`) non la richiede.
 
 ## Google Drive
 
@@ -125,7 +125,7 @@ La PWA legge da sola la cartella Drive degli estratti conto: un tocco su Sincron
 2. API e servizi → Libreria → cerca "Google Drive API" → Abilita.
 3. Google Auth Platform (schermata di consenso OAuth): pubblico "Esterno", stato "Testing", aggiungi il tuo account Gmail tra gli utenti di test. Come scope aggiungi `https://www.googleapis.com/auth/drive`, `https://www.googleapis.com/auth/drive.readonly` e `https://www.googleapis.com/auth/drive.appdata` (lo spazio nascosto con i dati dell'app).
 4. Credenziali → Crea credenziali → ID client OAuth → tipo "Applicazione web". In "Origini JavaScript autorizzate" metti `https://davidowicz.github.io` e, per le prove sul PC, `http://localhost:8000`.
-5. Copia l'ID client (finisce con `.apps.googleusercontent.com`) in `js/config.js`: vale per tutti i dispositivi e non è una password. In alternativa si incolla su ogni dispositivo in Impostazioni → Google Drive → Avanzate.
+5. Copia l'ID client (finisce con `.apps.googleusercontent.com`) in `js/config.js`. Identifica l'app, non una persona: è uno solo per tutti gli utenti, è pubblico e non può stare su Drive, perché serve proprio per accedere a Drive.
 6. Apri l'app e tocca "Accedi con Google".
 
 La cartella può avere sottocartelle (es. `finanze/estratti conto`, `finanze/investimenti/rendiconti titoli`): la PWA le legge fino a tre livelli, tranne quelle il cui nome inizia con `_` (es. `_da_eliminare`).
