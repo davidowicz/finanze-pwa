@@ -5,4 +5,4 @@
 export const CLIENT_ID = '343378686098-h6pm5qoujhgm9s6t1j61a62748vvnp9p.apps.googleusercontent.com';
 
 // Versione mostrata in fondo a Impostazioni: va alzata insieme a VERSION in sw.js.
-export const APP_VERSION = 31;
+export const APP_VERSION = 32;

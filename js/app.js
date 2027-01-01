@@ -12,7 +12,7 @@ import { readDates, dateKey, hasDates, DATES_READER } from './periodic.js';
 import './banks.js'; // definisce globalThis.FinanzeBanks (anche questo condiviso)
 import './expected.js'; // definisce globalThis.FinanzeExpected (condiviso col service worker)
 // meta.reminders[serie]: avviso acceso o spento, quando e se ripeterlo (vedi reminderPref in expected.js); assente = l'app lo propone.
-const { BANKS, bankOf, accountKey, accountLabel } = globalThis.FinanzeBanks;
+const { BANKS, OTHERS, bankOf, accountKey, accountLabel } = globalThis.FinanzeBanks;
 const expectedDocs = () => globalThis.FinanzeExpected.expectedDocs(state.meta.issued);
 const prefOf = (series) => globalThis.FinanzeExpected.reminderPref(state.meta.reminders, series);
 const remindOn = (d, pref = prefOf(d.series)) => globalThis.FinanzeExpected.reminderDate(d, pref);
@@ -358,17 +358,36 @@ function welcome(main) {
     privacyLink()));
 }
 
-const readable = () => Object.entries(globalThis.FinanzeBanks.BANKS).filter(([, b]) => b.steps).map(([id, b]) => ({ id, ...b }));
+// La banca scelta resta tra le impostazioni: la guida si riapre su quella, su ogni dispositivo.
+const myBank = () => BANKS[state.meta.ui.bank];
+function bankChoice(after) {
+  return h('div', { class: 'rows banks' }, ...Object.entries(BANKS).map(([id, b]) => h('button', { class: 'row bank', onclick: async () => { await saveUi({ bank: id }); after?.(); } },
+    tile('bank', id === 'intesa' ? 'investimenti' : 'viaggi'), h('span', { class: 'row-main' }, h('span', { class: 'row-name' }, b.name), b.reads ? null : h('span', { class: 'row-sub' }, 'Solo guida: l\'app non legge ancora i suoi file')), icon('right', 18))));
+}
+function guideItem(g, open) {
+  return h('details', { class: 'guide', open: !!open }, h('summary', {}, h('span', { class: 'row-main' }, h('span', { class: 'row-name' }, g.name), h('span', { class: 'row-sub' }, g.use))),
+    h('div', { class: 'guide-body' }, h('ol', { class: 'steps' }, ...g.steps.map((s) => h('li', {}, s))), g.note ? h('p', { class: 'muted small' }, g.note) : null));
+}
+// Una guida per ogni documento della banca scelta, poi quelli che valgono per tutti.
+function bankGuide() {
+  const b = myBank();
+  return h('div', { class: 'guides' },
+    b.reads ? null : h('p', { class: 'callout' }, `L'app non legge ancora i documenti di ${b.name}: ci stiamo lavorando. Intanto puoi scaricarli e tenerli da parte.`),
+    h('h3', { class: 'subhead' }, `Da ${b.name}`), ...b.guides.map((g, i) => guideItem(g, !i)),
+    h('h3', { class: 'subhead' }, 'Altri documenti'), ...OTHERS.map((g) => guideItem(g)));
+}
+
 function firstSteps(main) {
-  const BANKS = readable();
-  const list = h('ol', { class: 'steps' }), bank = (b) => { state.bank = b.id; list.replaceChildren(...b.steps.map((s) => h('li', {}, s)), h('li', {}, 'Torna qui, tocca “Carica documenti” e selezionali tutti insieme.')); };
-  const chips = h('div', { class: 'chips' }, ...BANKS.map((b) => h('button', { class: 'chip', onclick: () => pick(b) }, b.name)));
-  const pick = (b) => { bank(b); [...chips.children].forEach((c, i) => { c.classList.toggle('on', BANKS[i] === b); c.setAttribute('aria-pressed', String(BANKS[i] === b)); }); };
-  pick(BANKS.find((b) => b.id === state.bank) || BANKS[0]);
-  main.append(h('section', { class: 'card hello' }, h('h2', {}, 'Carica i tuoi estratti conto'),
-    BANKS.length > 1 ? h('p', { class: 'muted' }, 'Qual è la tua banca?') : null, BANKS.length > 1 ? chips : null, list, uploadButton(),
-    h('p', { class: 'muted small' }, 'Più mesi carichi, più i conti sono utili. Basta anche uno per cominciare.'),
-    h('details', { class: 'note' }, h('summary', {}, 'Cos\'altro posso caricare'), h('p', { class: 'muted small' }, 'Buste paga, rendiconti degli investimenti e gruppi di Splitwise. Puoi farlo anche più avanti, sempre da Documenti: l\'app capisce da sola cosa sono.'))));
+  const b = myBank();
+  if (!b) { main.append(h('section', { class: 'card hello' }, h('h2', {}, 'Qual è la tua banca?'), h('p', { class: 'muted' }, 'Ti mostro dove trovare i documenti da caricare.'), bankChoice())); return; }
+  main.append(h('section', { class: 'card hello' }, h('div', { class: 'card-head' }, h('h2', {}, 'Carica i tuoi documenti'), link('Cambia banca', () => saveUi({ bank: '' }))),
+    h('p', { class: 'muted' }, b.reads ? 'Per cominciare basta un estratto conto. Scaricane quanti ne vuoi, poi selezionali tutti insieme.' : 'Buste paga e gruppi Splitwise puoi già caricarli.'),
+    uploadButton(), bankGuide()));
+}
+// La stessa guida, da Documenti.
+function guideSheet() {
+  if (!myBank()) { openSheet('Qual è la tua banca?', bankChoice(guideSheet)); return; }
+  openSheet('Dove trovo i documenti', h('div', { class: 'form' }, bankGuide(), link('Cambia banca', () => openSheet('Qual è la tua banca?', bankChoice(guideSheet)))));
 }
 
 // Perché l'accesso non è riuscito, e cosa fare. Il messaggio resta finché non riprova.
@@ -672,7 +691,8 @@ function renderDocs(main) {
   const cfg = state.meta.drive, folderId = drive.folderIdFrom(cfg.folder), wide = isWide();
   main.append(header('Documenti', { period: false, actions: [h('button', { class: 'btn primary round', title: 'Cerca documenti nuovi su Drive', onclick: syncNow }, icon('sync', 18), 'Sincronizza')] }));
   const drop = h('section', { class: 'drop' },
-    h('div', { class: 'drop-text' }, h('h2', {}, 'Trascina qui i tuoi documenti'), h('p', { class: 'muted' }, `PDF di Intesa, buste paga, rendiconti, gruppi di Splitwise, regole e copie dei dati: l'app capisce cosa sono${folderId ? ' e può metterli nella cartella giusta su Drive' : ''}.`)),
+    h('div', { class: 'drop-text' }, h('h2', {}, 'Trascina qui i tuoi documenti'), h('p', { class: 'muted' }, `Estratti conto, buste paga, rendiconti, gruppi di Splitwise, regole e copie dei dati: l'app capisce cosa sono${folderId ? ' e può metterli nella cartella giusta su Drive' : ''}.`),
+      link('Dove trovo i documenti', guideSheet)),
     uploadButton());
   const over = (on) => (e) => { e.preventDefault(); drop.classList.toggle('over', on); };
   drop.addEventListener('dragover', over(true)); drop.addEventListener('dragleave', over(false));
@@ -2291,6 +2311,11 @@ async function importPdfs(files, { fromDrive = false, sorting = false } = {}) {
 }
 
 async function importExcel(file) {
+  // Un Excel non dice sempre di che banca è: con una banca che l'app non legge ancora finirebbe tra i movimenti Intesa.
+  if (myBank() && !myBank().reads) {
+    $('#import-report')?.replaceChildren(h('div', { class: 'report error' }, h('strong', {}, `${file.name}: non caricato`), h('p', { class: 'small' }, `Hai scelto ${myBank().name}, che l'app non legge ancora. Se il file è di un'altra banca, cambiala in “Dove trovo i documenti” e ricaricalo.`)));
+    return;
+  }
   const report = $('#import-report');
   try {
     const buf = await file.arrayBuffer();
@@ -2425,6 +2450,7 @@ function openDialog(name, body, onSave, onDelete) {
 // Finestra di sola scelta: si chiude scegliendo, con la X o toccando fuori.
 function openSheet(name, body) {
   const dlg = $('#dialog');
+  if (dlg.open) dlg.close(); // una finestra può aprirne un'altra
   dlg.replaceChildren(h('div', { class: 'dialog-inner sheet' }, h('div', { class: 'sheet-head' }, h('h2', { tabindex: '-1', autofocus: true }, name), h('button', { class: 'icon-btn', 'aria-label': 'Chiudi', onclick: closeDialog }, icon('close', 20))), h('div', { class: 'dialog-body' }, body)));
   dlg.showModal();
 }

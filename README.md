@@ -12,7 +12,7 @@ I dati stanno sui tuoi dispositivi (IndexedDB) e nel tuo Google Drive, che li ti
 | `js/app.js` | Schermate (Home, Movimenti, Documenti, sezioni, Impostazioni), import ed export |
 | `js/ui.js` | Pezzi dell'interfaccia: icone, riquadri, righe, barre, illustrazioni dei viaggi |
 | `fonts/` | Carattere Geist (Vercel, licenza OFL), salvato qui per funzionare offline |
-| `js/banks.js` | Banche conosciute e conti distinti: dove cercare i documenti, quali movimenti ed estratti stanno nello stesso conto e, per chi comincia, come scaricare gli estratti (`steps`) |
+| `js/banks.js` | Banche conosciute e conti distinti: dove cercare i documenti, quali movimenti ed estratti stanno nello stesso conto se l'app ne legge i file (`reads`) e come scaricare ogni documento (`guides`) |
 | `js/intesa-pdf.js` | Parser degli estratti conto PDF, con verifica di saldo iniziale e finale |
 | `js/intesa.js` | Parser dell'Excel Intesa, chiavi anti-doppione, suggerimento parola chiave |
 | `js/categories.js` | Categorie, regole predefinite, logica di categorizzazione |
@@ -118,7 +118,7 @@ Google Drive fa da archivio comune: nessun server. Ogni dispositivo ha la sua co
 
 Un dato nuovo da sincronizzare si aggiunge in `pack` e `unpack` (`js/sync.js`). Se cambia il significato di quelli esistenti va alzato `STATE_VERSION`: le versioni vecchie dell'app smettono di scrivere finché non si aggiornano.
 
-**Utenti nuovi.** Chi apre l'app vuota vede una schermata con il solo "Accedi con Google"; poi l'app crea la cartella `finanze` nel suo Drive, mostra come scaricare gli estratti conto e, quando li carica, li salva da sola su Drive.
+**Utenti nuovi.** Chi apre l'app vuota vede una schermata con il solo "Accedi con Google"; poi l'app crea la cartella `finanze` nel suo Drive, chiede la banca, mostra dove scaricare ogni tipo di documento (la stessa guida resta in Documenti → "Dove trovo i documenti") e, quando li carica, li salva da sola su Drive.
 
 **Due livelli di permesso** (`wholeDrive` in `js/app.js`, `authorize` in `js/drive.js`):
 

@@ -26,7 +26,7 @@ const PATHS = {
   lavoro: 'M4 8h16v11H4zM9 8V5h6v3M4 13h16', investimenti: 'M4 19V5M4 19h16M8 15l4-4 3 3 5-6', risparmi: 'M12 3a9 9 0 1 0 9 9h-9zM16 3.5A9 9 0 0 1 20.5 8H16z',
   settings: 'M4 7h10M18 7h2M4 17h2M10 17h10M14 7a2 2 0 1 0 4 0a2 2 0 1 0-4 0M6 17a2 2 0 1 0 4 0a2 2 0 1 0-4 0',
   search: 'M11 4a7 7 0 1 0 0 14a7 7 0 0 0 0-14zM16 16l4 4', up: 'M12 16V5M7 10l5-5 5 5M5 20h14', right: 'M9 5l7 7-7 7', left: 'M15 5l-7 7 7 7', down: 'M5 9l7 7 7-7', upward: 'M5 15l7-7 7 7',
-  plus: 'M12 5v14M5 12h14', close: 'M6 6l12 12M18 6L6 18', check: 'M5 12l5 5 9-11',
+  bank: 'M4 10l8-6 8 6zM6 10v8M10 10v8M14 10v8M18 10v8M4 20h16', plus: 'M12 5v14M5 12h14', close: 'M6 6l12 12M18 6L6 18', check: 'M5 12l5 5 9-11',
   sync: 'M4 12a8 8 0 0 1 14-5l2 2M20 5v4h-4M20 12a8 8 0 0 1-14 5l-2-2M4 19v-4h4', folder: 'M3 6h7l2 3h9v10H3z', photo: 'M4 6h16v13H4zM4 16l5-5 4 4 2-2 5 4M15 10h.01',
   food: 'M5 5h2l2 10h9l2-7H8M10 19h.01M17 19h.01', rest: 'M7 4v16M4 4v5a3 3 0 0 0 6 0V4M17 20v-7M17 13c-2 0-3-2-3-5s1-4 3-4z', train: 'M5 5h14v11H5zM5 11h14M8 20l1-4M16 20l-1-4',
   shop: 'M5 8h14l-1 12H6zM9 8a3 3 0 0 1 6 0', income: 'M12 5v14M6 13l6 6 6-6', bed: 'M4 18V7M4 14h16v4M20 14v-2a3 3 0 0 0-3-3h-7v5', bolt: 'M13 3L5 14h6l-1 7 8-11h-6z',

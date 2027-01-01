@@ -354,8 +354,15 @@ dialog::backdrop { background: rgba(10, 16, 17, .45); }
 .card.hello h2 { font-size: 24px; letter-spacing: -.01em; }
 .steps { margin: 0; padding-left: 22px; display: flex; flex-direction: column; gap: 10px; }
 .steps li::marker { font-weight: 600; color: var(--link); }
-.hello .chip { background: var(--track); }
-.hello .chip.on { background: var(--ink); }
+.guides { display: flex; flex-direction: column; gap: 8px; }
+.guide { background: var(--page); border-radius: 16px; padding: 4px 14px; }
+.guide > summary { min-height: 56px; }
+.guide .row-sub { font-weight: 400; }
+.guide-body { display: flex; flex-direction: column; gap: 10px; padding: 4px 0 12px; }
+.callout { background: var(--warn-bg); color: var(--warn); border-radius: 16px; padding: 12px 14px; font-size: 14px; }
+.bank { background: var(--page); border-radius: 16px; padding: 10px 14px; min-height: 64px; text-align: left; }
+.banks { gap: 8px; }
+.drop-text .link { align-self: flex-start; }
 .welcome #tabs, .welcome #side, .welcome .head .icon-btn { display: none !important; }
 
 @media (min-width: 960px) {
