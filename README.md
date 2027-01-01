@@ -20,7 +20,8 @@ I dati stanno sui tuoi dispositivi (IndexedDB) e nel tuo Google Drive, che li ti
 | `js/networth.js` | Patrimonio mese per mese: saldo dei conti, investimenti, TFR e fondo pensione, senza contare due volte lo stesso euro |
 | `js/stats.js` | Totali, serie mensili, statistiche per fase, investimenti e piani di accumulo |
 | `js/recurring.js` | Ricorrenze, rincari e saldo previsto a fine mese, ricavati da movimenti ed estratti conto |
-| `js/charts.js` | Grafici SVG scritti a mano |
+| `js/charts.js` | Grafici SVG scritti a mano, `euro()` per scrivere gli importi |
+| `js/hidden.js` | Importi nascosti con l'occhio |
 | `js/db.js` | Archivio IndexedDB |
 | `js/sync.js` | Unione dei dati tra dispositivi (solo logica: niente rete né schermate) |
 | `privacy.html` | Informativa privacy e condizioni: Google la chiede per pubblicare l'accesso |
@@ -80,6 +81,8 @@ Il foglio di stile parte dal telefono; da 960 px in su valgono le regole in fond
 - **Impostazioni:** Drive, Splitwise, notifiche, categorie, regole, dati presenti, versione.
 
 Per aggiungere una sezione: una riga in `SECTIONS` (`js/app.js`) con nome, domanda, `brief()` per la Home e `draw(main)` per la pagina; icona in `js/ui.js`, colori `--t-<id>` e `--k-<id>` in `css/app.css`.
+
+**Importi nascosti:** l'occhio in testa a ogni pagina copre gli importi in tutta l'app e lascia percentuali, date e conteggi; la forma dei grafici resta, senza cifre. Vale per il dispositivo (`localStorage`, non sincronizzato) e resta così finché non lo ritocchi. È una copertura per chi guarda lo schermo, non un blocco: i dati sul dispositivo non sono cifrati. Una sezione nuova è coperta da sola se scrive gli importi con `euro()` e costruisce la pagina con `h()`; un campo da compilare con una cifra prende la classe `money`, e un numero che non è un importo ma lo fa capire (le quote di un fondo) va coperto con `isHidden()`.
 
 ## Uso
 

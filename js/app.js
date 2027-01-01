@@ -26,7 +26,8 @@ import { CLIENT_ID, APP_VERSION, PROJECT_NUMBER, PICKER_KEY } from './config.js'
 import { META_KEYS, STATE_VERSION, pack, unpack, merge, trustedBase, wrap, canon } from './sync.js';
 import { summarize, monthlySeries, phaseStats, dataBounds, GROUPS, monthKey, monthRange, investStats, investCandidates, planName, salaryStats, completeUntil, inPeriod, effDate } from './stats.js';
 import { recurring, knownBalances, forecast, forecastKey, freeze, replay, review, pastLine } from './recurring.js';
-import { lineChart, barChart, hBarChart, euro, monthLabel } from './charts.js';
+import { lineChart, barChart, hBarChart, euro, plainEuro, monthLabel } from './charts.js';
+import { isHidden, setHidden, onHiddenChange, hush, refreshTexts, DOTS } from './hidden.js';
 import { h, icon, tile, categoryLook, title, card, big, field, link, source, legend, bar, splitBar, notice, row, toggle, signed, sPct, scene } from './ui.js';
 
 const APP_ID = 'finanze-pwa';
@@ -48,7 +49,7 @@ const COLORS = { income: 'var(--k-risparmi)', spend: 'var(--k-spend)', invest: '
 
 function toast(msg) {
   const t = $('#toast');
-  t.textContent = msg;
+  t.textContent = hush(msg);
   t.classList.add('show');
   clearTimeout(toast._t);
   toast._t = setTimeout(() => t.classList.remove('show'), 3200);
@@ -356,11 +357,34 @@ function header(name, { back, period = true, actions = [] } = {}) {
   return h('header', { class: 'head' },
     back ? h('button', { class: 'icon-btn back', 'aria-label': 'Indietro', onclick: () => goBack(back) }, icon('left')) : null,
     h('h1', {}, name),
-    period && state.txs.length ? periodPill() : null, ...actions);
+    period && state.txs.length ? periodPill() : null, eyeButton(), ...actions);
+}
+
+// L'occhio sta in testa a ogni pagina e vale per tutta l'app, su questo dispositivo (js/hidden.js).
+function eyeButton() {
+  const label = isHidden() ? 'Mostra gli importi' : 'Nascondi gli importi';
+  return h('button', { class: 'icon-btn eye', 'aria-label': label, title: label, onclick: () => {
+    setHidden(!isHidden());
+    $('#toast').classList.remove('show'); // un messaggio ancora aperto può contenere un importo
+    redrawAmounts();
+    $('.eye')?.focus({ preventScroll: true });
+  } }, icon(isHidden() ? 'eye-off' : 'eye'));
+}
+// Ridisegna lasciando la pagina dov'era, con le stesse voci aperte.
+function redrawAmounts() {
+  const y = window.scrollY, details = () => [...document.querySelectorAll('#main details')], open = details().map((d) => d.open);
+  const main = $('#main'); main.style.minHeight = `${main.offsetHeight}px`; // i grafici dentro le voci riaperte arrivano un attimo dopo: intanto la pagina non si accorcia
+  if (state.report) refreshTexts(state.report);
+  render();
+  const now = details();
+  if (now.length === open.length) now.forEach((d, i) => { if (d.open !== open[i]) d.open = open[i]; });
+  window.scrollTo(0, y);
+  setTimeout(() => { main.style.minHeight = ''; }, 300);
 }
 
 // ---------- Disegno ----------
 function render() {
+  document.body.classList.toggle('hidden-amounts', isHidden());
   refreshSplit();
   state.cache = new Map();
   state.period = state.period || (state.txs.length ? defaultPeriod() : null);
@@ -1232,7 +1256,7 @@ const ITEM_CATS = ['Affitto', 'Casa e utenze', 'Spesa alimentare', 'Ristoranti e
 function itemDialog(p, x) {
   const { role } = state.meta.couple.space, you = role === 'a' ? 'b' : 'a';
   const desc = h('input', { class: 'input', value: x?.desc || '', required: true, placeholder: p.type === 'casa' ? 'Affitto' : 'Cena' });
-  const amount = h('input', { class: 'input', inputmode: 'decimal', value: x ? String(x.amount).replace('.', ',') : '', placeholder: '0,00', required: true });
+  const amount = h('input', { class: 'input money', inputmode: 'decimal', value: x ? String(x.amount).replace('.', ',') : '', placeholder: '0,00', required: true });
   const date = h('input', { class: 'input', type: 'date', value: x?.date || (p.type === 'viaggio' ? p.to : todayIso()), max: todayIso(), required: true });
   const cat = h('select', { class: 'select' }, ...ITEM_CATS.map((c) => h('option', { value: c }, c)));
   cat.value = x?.cat || (p.type === 'casa' ? 'Affitto' : 'Viaggi');
@@ -1606,7 +1630,7 @@ function holdingsCard(pf) {
   const got = (v) => h('td', { class: `num ${goodBad(v)}` }, v ? signed(v) : '–');
   return card('', title('Cosa hai'), splitBar(list.map((x) => ({ value: x.value, color: x.color }))),
     isWide() ? h('div', { class: 'table-wrap' }, h('table', { class: 'table' }, h('thead', {}, h('tr', {}, h('th', {}, 'Strumento'), ...['Peso', 'Versato', 'Valore', ...(pf.income ? ['Cedole'] : []), 'Guadagno'].map((x) => h('th', { class: 'num' }, x)))),
-      h('tbody', {}, ...list.map((x) => h('tr', {}, h('td', {}, h('span', { class: 'legend-item strong' }, dot(x), prettyName(x.name)), h('div', { class: 'muted small' }, `${x.kind}${x.isin ? ` · ${x.isin}` : ''} · ${x.qty.toLocaleString('it-IT')} ${x.kind === 'fondo' ? 'quote' : 'pezzi'}`), coupons(x)),
+      h('tbody', {}, ...list.map((x) => h('tr', {}, h('td', {}, h('span', { class: 'legend-item strong' }, dot(x), prettyName(x.name)), h('div', { class: 'muted small' }, `${x.kind}${x.isin ? ` · ${x.isin}` : ''} · ${isHidden() ? DOTS : x.qty.toLocaleString('it-IT')} ${x.kind === 'fondo' ? 'quote' : 'pezzi'}`), coupons(x)),
         h('td', { class: 'num' }, share(x)), h('td', { class: 'num' }, euro(x.paid)), h('td', { class: 'num' }, euro(x.value)), pf.income ? got(x.income) : null, h('td', { class: `num ${goodBad(x.gain)}` }, signed(x.gain))))),
       h('tfoot', {}, h('tr', {}, h('td', {}, 'Totale'), h('td', { class: 'num' }, '100%'), h('td', { class: 'num' }, euro(pf.paid)), h('td', { class: 'num' }, euro(pf.value)), pf.income ? got(pf.income) : null, h('td', { class: `num ${goodBad(pf.gain)}` }, signed(pf.gain))))))
       : h('div', { class: 'rows' }, ...list.map((x) => h('div', { class: 'row' }, h('span', { class: 'hold-dot' }, dot(x)), h('span', { class: 'row-main' }, h('span', { class: 'row-name' }, prettyName(x.name)), h('span', { class: 'row-sub' }, `${share(x)} del totale, ${x.kind}`), coupons(x)), h('span', { class: 'row-end' }, h('span', { class: 'row-value' }, euro(x.value)), h('span', { class: `row-sub ${goodBad(x.gain)}` }, signed(x.gain)))))),
@@ -1760,7 +1784,7 @@ function worthGaps(w, last) {
 
 // Nessun documento dice quanto vale questa voce: lo scrive la persona, con la data. Ogni valore resta nello storico.
 function valueDialog(part, p) {
-  const amount = h('input', { class: 'input', inputmode: 'decimal', placeholder: 'es. 1.250,00' }), day = h('input', { class: 'input', type: 'date', value: new Date().toISOString().slice(0, 10), max: new Date().toISOString().slice(0, 10) });
+  const amount = h('input', { class: 'input money', inputmode: 'decimal', placeholder: 'es. 1.250,00' }), day = h('input', { class: 'input', type: 'date', value: new Date().toISOString().slice(0, 10), max: new Date().toISOString().slice(0, 10) });
   const save = async (values) => { state.meta.values = values; await db.setMeta('values', values); render(); toast('Salvato.'); return true; };
   openDialog(part.name, h('div', { class: 'form' },
     h('p', { class: 'muted small' }, part.id === 'fondo' ? 'Lo trovi nell\'area riservata del tuo fondo, come “posizione individuale”. I versamenti delle buste paga successive si aggiungono da soli.' : 'Somma di quello che hai su altri conti e broker. I bonifici successivi si aggiungono da soli.'),
@@ -1796,6 +1820,7 @@ function contractDialog(j) {
   const name = h('input', { class: 'input', value: j?.name || '', placeholder: 'es. Offerta azienda X' });
   const regime = h('select', { class: 'select' }, ...Object.entries(REGIMES).map(([k, l]) => h('option', { value: k, selected: k === c.regime }, l)));
   const f = { ral: input(c.ral), months: input(c.months), net: input(c.net), inps: input(c.inps ?? 0.0919, 100), pension: input(c.pension ?? 0, 100), pensionEmployer: input(c.pensionEmployer ?? 0, 100), tfr: input(c.tfr ?? 0.0691, 100), local: input(c.local ?? LOCAL_TAX, 100) };
+  for (const el of [f.ral, f.net]) el.classList.add('money');
   const start = Object.fromEntries(Object.entries(f).map(([k, el]) => [k, el.value]));
   // La RAL segue le mensilità finché non la scrivi tu.
   f.months.addEventListener('input', () => { const m = read(f.months); if (j?.base?.ral && f.ral.value === start.ral && m) { f.ral.value = show(Math.round(j.base.ral / j.base.months * m)); start.ral = f.ral.value; } });
@@ -2762,23 +2787,23 @@ async function importPdfs(files, { fromDrive = false, sorting = false } = {}) {
       if (type === 'rendiconto-titoli') {
         const p = await parseRendicontoTitoli(doc);
         const label = `Rendiconto titoli ${p.number || ''} al ${fmtDate(p.periodEnd)}`;
-        if (!p.balanced) { rows.push({ file: f.name, label, key: p.periodEnd, text: `non importato: gli strumenti sommano ${euro(p.sumHoldings, 2)} invece di ${euro(p.total, 2)}. Mandalo a Claude per controllare il formato.`, bad: true }); continue; }
+        if (!p.balanced) { rows.push({ file: f.name, label, key: p.periodEnd, text: `non importato: gli strumenti sommano ${plainEuro(p.sumHoldings, 2)} invece di ${plainEuro(p.total, 2)}. Mandalo a Claude per controllare il formato.`, bad: true }); continue; }
         const was = state.meta.portfolio[p.periodEnd];
         state.meta.portfolio[p.periodEnd] = { ...p, file: f.name };
         portfolioCount++;
         await queue(f, bytes, doc, type, p);
-        rows.push({ file: f.name, label, key: p.periodEnd, text: `${was ? 'aggiornato' : 'nuovo'}: valore ${euro(p.total, 2)}, ${p.movements.length} movimenti` });
+        rows.push({ file: f.name, label, key: p.periodEnd, text: `${was ? 'aggiornato' : 'nuovo'}: valore ${plainEuro(p.total, 2)}, ${p.movements.length} movimenti` });
         continue;
       }
       if (type === 'eventi-titoli') {
         const e = await parseEventiTitoli(doc);
-        if (!e.balanced) { rows.push({ file: f.name, label: '', key: e.date, text: `non importato: gli accrediti non sommano ${euro(e.total, 2)}. Mandalo a Claude per controllare il formato.`, bad: true }); continue; }
+        if (!e.balanced) { rows.push({ file: f.name, label: '', key: e.date, text: `non importato: gli accrediti non sommano ${plainEuro(e.total, 2)}. Mandalo a Claude per controllare il formato.`, bad: true }); continue; }
         const key = eventKey(e), was = state.meta.events[key];
         const { balanced, ...data } = e;
         state.meta.events[key] = { ...data, file: f.name };
         eventCount++;
         await queue(f, bytes, doc, type, e);
-        rows.push({ file: f.name, label: 'Cedole e plusvalenze', key: e.date, text: `${was ? 'aggiornato' : 'nuovo'}: ${euro(e.total, 2)} accreditati con valuta ${fmtDate(e.date)}` });
+        rows.push({ file: f.name, label: 'Cedole e plusvalenze', key: e.date, text: `${was ? 'aggiornato' : 'nuovo'}: ${plainEuro(e.total, 2)} accreditati con valuta ${fmtDate(e.date)}` });
         continue;
       }
       if (INVEST_DOC_LABELS[type]) { skipped[INVEST_DOC_LABELS[type]] = (skipped[INVEST_DOC_LABELS[type]] || 0) + 1; await queue(f, bytes, doc, type, null); continue; }
@@ -2793,7 +2818,7 @@ async function importPdfs(files, { fromDrive = false, sorting = false } = {}) {
         f._slip = true;
         payslips++;
         await queue(f, bytes, doc, type, p);
-        if (!fromDrive) rows.push({ file: f.name, label: '', key: p.month || '9997', text: p.month ? `busta paga di ${monthName(p.month)}${p.kind !== 'mensile' ? ` (${p.kind})` : ''}${p.sure ? '' : ', mese da confermare'}${p.gross != null ? `: lordo ${euro(p.gross, 2)}, netto ${euro(p.net, 2)}` : ''}` : 'busta paga, mese da indicare' });
+        if (!fromDrive) rows.push({ file: f.name, label: '', key: p.month || '9997', text: p.month ? `busta paga di ${monthName(p.month)}${p.kind !== 'mensile' ? ` (${p.kind})` : ''}${p.sure ? '' : ', mese da confermare'}${p.gross != null ? `: lordo ${plainEuro(p.gross, 2)}, netto ${plainEuro(p.net, 2)}` : ''}` : 'busta paga, mese da indicare' });
         if (amounts && !amounts.balanced) rows.push({ file: f.name, label: '', key: p.month || '9997', text: 'i totali della busta paga non tornano: importi non salvati. Mandala a Claude per controllare il formato.', bad: true });
         continue;
       }
@@ -2815,7 +2840,7 @@ async function importPdfs(files, { fromDrive = false, sorting = false } = {}) {
       const r = await parseIntesaPdf(doc, lib);
       const label = `${fmtDate(r.startDate)} – ${fmtDate(r.endDate)}`;
       if (!r.balanced) {
-        rows.push({ file: f.name, label, key: r.endDate, text: `non importato: la somma dei movimenti (${euro(r.sum, 2)}) non torna con i saldi. Mandalo a Claude per controllare il formato.`, bad: true });
+        rows.push({ file: f.name, label, key: r.endDate, text: `non importato: la somma dei movimenti (${plainEuro(r.sum, 2)}) non torna con i saldi. Mandalo a Claude per controllare il formato.`, bad: true });
         continue;
       }
       await queue(f, bytes, doc, type, r);
@@ -3062,6 +3087,7 @@ async function init() {
   await load();
   await keepInvite();
   db.onChange(dataChanged);
+  onHiddenChange(() => { refreshTexts($('#dialog')); redrawAmounts(); });
   if (tabs) tabs.onmessage = otherTabChanged;
   db.requestPersistence();
   window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); state.install = e; }); // Chrome: l'app si può installare

@@ -1,4 +1,6 @@
 // Grafici SVG scritti a mano: nessuna libreria, funzionano offline e seguono il tema chiaro/scuro.
+import { isHidden, hush, DOTS } from './hidden.js';
+
 const SVGNS = 'http://www.w3.org/2000/svg';
 const MONTHS = ['gen', 'feb', 'mar', 'apr', 'mag', 'giu', 'lug', 'ago', 'set', 'ott', 'nov', 'dic'];
 
@@ -11,7 +13,7 @@ function el(name, attrs = {}, parent) {
 
 function text(parent, x, y, str, attrs = {}) {
   const t = el('text', { x, y, ...attrs }, parent);
-  t.textContent = str;
+  t.textContent = hush(str);
   return t;
 }
 
@@ -36,13 +38,18 @@ export function niceTicks(min, max, count = 4) {
   return out;
 }
 
+// Solo per gli assi: con gli importi nascosti restano le linee, senza cifre.
 export const euroCompact = (v) => {
+  if (isHidden()) return '';
   const a = Math.abs(v);
   const s = a >= 10000 ? `${Math.round(a / 1000)}K` : a >= 1000 ? `${(a / 1000).toFixed(1).replace('.', ',')}K` : `${Math.round(a)}`;
   return `${v < 0 ? '−' : ''}${s} €`;
 };
 
-export const euro = (v, digits = 0) => new Intl.NumberFormat('it-IT', {
+// Ogni importo sullo schermo passa da euro(): è qui che l'occhio lo nasconde. plainEuro() serve solo ai testi che
+// restano tra un disegno e l'altro e che h() nasconde e rimostra da sé (resoconto di un caricamento).
+export const euro = (v, digits = 0) => (isHidden() ? `${DOTS} €` : plainEuro(v, digits));
+export const plainEuro = (v, digits = 0) => new Intl.NumberFormat('it-IT', {
   style: 'currency', currency: 'EUR', maximumFractionDigits: digits, minimumFractionDigits: digits, useGrouping: 'always',
 }).format(v);
 
@@ -63,7 +70,7 @@ function fillTip(tip, title, rows) {
   tip.replaceChildren();
   const h = document.createElement('div');
   h.className = 'chart-tip-title';
-  h.textContent = title;
+  h.textContent = hush(title);
   tip.appendChild(h);
   for (const r of rows) {
     const row = document.createElement('div');
@@ -75,9 +82,9 @@ function fillTip(tip, title, rows) {
       row.appendChild(key);
     }
     const v = document.createElement('strong');
-    v.textContent = r.value;
+    v.textContent = hush(r.value);
     const n = document.createElement('span');
-    n.textContent = r.name;
+    n.textContent = hush(r.name);
     row.append(v, n);
     tip.appendChild(row);
   }

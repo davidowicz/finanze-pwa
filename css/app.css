@@ -56,7 +56,7 @@ button:disabled { opacity: .35; cursor: default; }
 .head .back + h1 { font-size: 22px; }
 .icon-btn { width: 44px; height: 44px; border-radius: 22px; display: flex; align-items: center; justify-content: center; flex: none; }
 .icon-btn.fill { background: var(--card); }
-.view-home .head .icon-btn { margin-right: -10px; }
+.view-home .head .icon-btn:last-child, .head .eye:last-child { margin-right: -10px; }
 .pill { display: flex; align-items: center; background: var(--card); border-radius: 22px; height: 44px; flex: none; }
 .pill-arrow { width: 38px; height: 44px; display: flex; align-items: center; justify-content: center; }
 .pill-label { font-weight: 600; height: 44px; padding: 0 2px; display: flex; align-items: center; gap: 6px; }
@@ -145,6 +145,8 @@ button:disabled { opacity: .35; cursor: default; }
 .chip { min-height: 44px; padding: 0 16px; border-radius: 22px; background: var(--card); font-size: 14px; font-weight: 500; }
 .chip.on { background: var(--ink); color: var(--page); }
 .input, .select { min-height: 48px; width: 100%; min-width: 0; padding: 8px 14px; border-radius: 14px; border: 1px solid transparent; background: var(--track); font-size: 16px; color: var(--ink); }
+/* Importi nascosti: il campo con una cifra mostra i pallini finché non lo tocchi. */
+.hidden-amounts .money:not(:focus, :placeholder-shown) { -webkit-text-security: disc; }
 .search { display: flex; align-items: center; gap: 10px; min-height: 48px; padding: 0 16px; border-radius: 24px; background: var(--card); color: var(--muted); }
 .search input { flex: 1; min-width: 0; border: 0; outline: 0; background: none; font-size: 16px; color: var(--ink); min-height: 48px; }
 .search:focus-within { box-shadow: 0 0 0 2px var(--link); }

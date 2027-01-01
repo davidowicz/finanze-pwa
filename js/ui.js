@@ -1,6 +1,7 @@
 // Pezzi dell'interfaccia senza dati: icone, riquadri, righe, barre, illustrazioni dei viaggi.
 // Il testo passa sempre da textContent: i dati della banca non sono HTML.
 import { euro } from './charts.js';
+import { hush, isHidden, textNode } from './hidden.js';
 
 export function h(tag, attrs = {}, ...children) {
   const n = document.createElement(tag);
@@ -8,19 +9,21 @@ export function h(tag, attrs = {}, ...children) {
     if (v == null || v === false) continue;
     if (k === 'class') n.className = v;
     else if (k.startsWith('on') && typeof v === 'function') n.addEventListener(k.slice(2), v);
-    else if (k === 'value') n.value = v;
+    else if (k === 'value') { n.value = v; if (isHidden() && hush(v) !== String(v)) n.classList.add('money'); } // una nota con un importo dentro
     else if (v === true) n.setAttribute(k, '');
-    else n.setAttribute(k, v);
+    else n.setAttribute(k, k === 'aria-label' || k === 'title' ? hush(v) : v);
   }
   for (const c of children.flat(Infinity)) {
     if (c == null || c === false || c === '') continue;
-    n.appendChild(c instanceof Node ? c : document.createTextNode(String(c)));
+    n.appendChild(c instanceof Node ? c : textNode(c));
   }
   return n;
 }
 
 // ---------- Icone (tratti su una griglia 24×24) ----------
 const PATHS = {
+  eye: 'M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12zM12 9a3 3 0 1 0 0 6a3 3 0 0 0 0-6z',
+  'eye-off': 'M10 5.200A10 10 0 0 1 12 5c6 0 10 7 10 7a18 18 0 0 1-3 3.700M6.500 6.600A17 17 0 0 0 2 12s4 7 10 7a10 10 0 0 0 5.400-1.600M9.900 9.900a3 3 0 0 0 4.200 4.200M3 3l18 18',
   home: 'M3 11l9-7 9 7M5 10v10h14V10M10 20v-6h4v6', list: 'M4 7h16M4 12h16M4 17h10', grid: 'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z',
   doc: 'M6 3h8l4 4v14H6zM14 3v4h4M9 12h6M9 16h6', casa: 'M4 11l8-6 8 6v9H4zM10 20v-5h4v5', viaggi: 'M3 13l18-8-6 16-3-7zM12 14l9-9',
   lavoro: 'M4 8h16v11H4zM9 8V5h6v3M4 13h16', investimenti: 'M4 19V5M4 19h16M8 15l4-4 3 3 5-6', risparmi: 'M12 3a9 9 0 1 0 9 9h-9zM16 3.5A9 9 0 0 1 20.5 8H16z',
