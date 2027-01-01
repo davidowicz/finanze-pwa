@@ -73,7 +73,7 @@ export function completeUntil(txs) {
 // Piani di accumulo: versamenti "PAC e fondi" con la stessa causale (numeri e date tolti) ripetuti almeno 3 volte.
 // Le cifre isolate (date, numeri di deposito) cambiano da una rata all'altra; le sigle come "LE23" no
 // e distinguono i fondi.
-const planKey = (t) => normText(`${t.op} ${t.details}`)
+export const planKey = (t) => normText(`${t.op} ${t.details}`)
   .replace(/\b\d+\b/g, ' ')
   .replace(/\b(DEL|AL|ORE|N|NR|RIF|CRO|TRN|DATA|VALUTA|RATA|MESE)\b/g, ' ')
   .replace(/[^A-Z0-9 ]/g, ' ')
@@ -264,7 +264,7 @@ export function dataBounds(txs) {
 // Nome leggibile di un piano: le parole che restano togliendo quelle generiche, i numeri e i trattini.
 // Es. "FONDO SOTTOSCRITTO - LE23 - DEPOSITO 12345/000000000000" -> "LE23".
 const GENERIC_PLAN_WORDS = /^(INVESTIMENTO|INVESTIMENTI|IN|FONDI|FONDO|COMUNI|COMUNE|SOTTOSCRITTO|SOTTOSCRIZIONE|DEPOSITO|DOSSIER|VERSAMENTO|VERSAMENTI|PIANO|PIANI|DI|ACCUMULO|PAC|ADDEBITO|AGGIUNTIVO|RATA|DEL|AL|N\.?)$/;
-function planName(t) {
+export function planName(t) {
   const words = normText(`${t.op} ${t.details}`).trim().split(' ')
     .filter((w) => w.length > 1 && !GENERIC_PLAN_WORDS.test(w) && !/^[\d/.,-]+$/.test(w) && !/^\d{6,}/.test(w));
   return words.slice(0, 4).join(' ');

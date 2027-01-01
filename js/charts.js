@@ -140,10 +140,12 @@ export function lineChart(container, opts) {
   const short = n <= 18;
   const quarters = short && n > 8 && !months.some((mk) => (Number(mk.slice(5, 7)) - 1) % 3 === 0); // fine trimestre: marzo, giugno…
   const each = n <= 8 ? ((W - m.l - m.r) / n < 64 ? 2 : 1) : quarters ? Math.ceil(n * 72 / (W - m.l - m.r)) : 0;
+  const endLabel = n > 1 && (each || (short && (Number(months[n - 1].slice(5, 7)) - 1) % 3 === 0));
   months.forEach((mk, i) => {
     const mm = Number(mk.slice(5, 7));
+    if (endLabel && i < n - 1 && X(n - 1) - X(i) < 90) return; // l'ultima etichetta sta a sinistra del suo punto e toccherebbe questa
     if (each ? (n - 1 - i) % each === 0 : (short && (mm - 1) % 3 === 0) || (!short && mm === 1)) {
-      text(svg, X(i), H - 8, short ? monthLabel(mk) : mk.slice(0, 4), { class: 'tick', 'text-anchor': each && i === n - 1 && n > 1 ? 'end' : 'middle' });
+      text(svg, X(i), H - 8, short ? monthLabel(mk) : mk.slice(0, 4), { class: 'tick', 'text-anchor': endLabel && i === n - 1 ? 'end' : 'middle' });
     }
   });
 

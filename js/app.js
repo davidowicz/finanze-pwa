@@ -22,7 +22,8 @@ import { CATEGORIES, UNCATEGORIZED, DEFAULT_RULES, INVEST_CATEGORIES, KIND_LABEL
 import * as drive from './drive.js';
 import { CLIENT_ID, APP_VERSION } from './config.js';
 import { META_KEYS, STATE_VERSION, pack, unpack, merge, trustedBase, wrap, canon } from './sync.js';
-import { summarize, monthlySeries, phaseStats, dataBounds, GROUPS, monthKey, monthRange, investStats, investCandidates, salaryStats, completeUntil, inPeriod, effDate } from './stats.js';
+import { summarize, monthlySeries, phaseStats, dataBounds, GROUPS, monthKey, monthRange, investStats, investCandidates, planName, salaryStats, completeUntil, inPeriod, effDate } from './stats.js';
+import { recurring, knownBalances, forecast } from './recurring.js';
 import { lineChart, barChart, hBarChart, euro, monthLabel } from './charts.js';
 import { h, icon, tile, categoryLook, title, card, big, field, link, source, legend, bar, splitBar, notice, row, toggle, signed, sPct, scene } from './ui.js';
 
@@ -177,6 +178,15 @@ const portfolio = () => memo('portfolio', () => portfolioStats(state.meta.portfo
 const income = () => memo('income', () => investIncome(state.meta.events, state.txs));
 const slips = () => memo('slips', () => { const { from, to } = periodRange(); return payslipsIn(from, to); });
 const uncategorized = () => memo('uncat', () => state.stat.filter((t) => !t.category && !t.virtual));
+// Ricorrenze e previsione guardano tutto lo storico del conto, non il periodo scelto.
+const balances = () => memo('balances', () => knownBalances(state.meta.statements, state.txs));
+const repeats = () => memo('repeats', () => {
+  const ends = {};
+  for (const t of state.txs) { const k = accountKey(t); if (!ends[k] || t.date > ends[k]) ends[k] = t.date; }
+  for (const [k, b] of Object.entries(balances())) if (!ends[k] || b.date > ends[k]) ends[k] = b.date;
+  return recurring(state.txs, ends, state.meta.ui.recurring);
+});
+const outlook = () => memo('outlook', () => forecast({ txs: state.txs, series: repeats(), balances: balances(), slips: payslipsIn(), today: new Date().toISOString().slice(0, 10) }));
 const toCheck = () => memo('check', () => investCandidates(state.txs));
 
 // ---------- Sezioni ----------
@@ -194,6 +204,9 @@ const SECTIONS = [
   { id: 'investimenti', name: 'Investimenti', about: 'Quanto valgono, e quanto hai guadagnato', draw: renderInvest,
     brief: () => { const pf = portfolio(); if (pf) return { value: euro(pf.value), sub: `${sPct(pf.gainPct)} sul versato`, line: `${euro(pf.value)}, ${sPct(pf.gainPct)} sul versato` };
       const net = investStats(state.txs).net; return { value: euro(net), sub: 'versati finora', line: `${euro(net)} versati finora` }; } },
+  { id: 'ricorrenti', name: 'Ricorrenti', about: 'Abbonamenti e spese fisse, e quanto ti resta a fine mese', draw: renderRecurring, period: false,
+    brief: () => { const f = outlook(), fixed = fixedCosts(), n = plural(fixed.length, 'uscita fissa', 'uscite fisse');
+      return f && !f.short ? { value: `≈ ${euro(tens(f.end))}`, sub: `previsti il ${shortDay(f.until)}`, line: `Circa ${euro(tens(f.end))} il ${shortDay(f.until)}` } : { value: euro(-perMonth(fixed)), sub: 'fissi al mese', line: cap(n) }; } },
 ];
 const sectionById = (id) => SECTIONS.find((s) => s.id === id);
 // Ordine e sezioni spente stanno in meta.ui; una sezione nuova, che lì non c'è, va in fondo accesa.
@@ -326,7 +339,7 @@ function render() {
   document.title = section ? `${section.name}, Finanze` : state.view === 'home' ? 'Finanze' : `${CORE.find((c) => c.id === state.view)?.name || 'Impostazioni'}, Finanze`;
   if (section) {
     if (state.arg && section.id === 'viaggi') renderTrip(main);
-    else { main.append(header(section.name, { back: 'sezioni' })); if (state.txs.length || section.id === 'viaggi') section.draw(main); else emptyState(main); }
+    else { main.append(header(section.name, { back: 'sezioni', period: section.period !== false })); if (state.txs.length || section.id === 'viaggi') section.draw(main); else emptyState(main); }
   } else VIEWS[state.view](main);
   // I grafici si disegnano quando i riquadri hanno una larghezza.
   const after = state.after; state.after = null;
@@ -877,6 +890,69 @@ function phaseTables() {
       h('thead', {}, h('tr', {}, h('th', {}, 'Categoria'), ...stats.map((p) => h('th', { class: 'num' }, p.name)))),
       h('tbody', {}, ...cats.map((c) => h('tr', {}, h('td', {}, c), ...stats.map((p) => h('td', { class: 'num' }, euro(val(p, c)))))))))),
   ), () => draws.forEach((f) => f()));
+}
+
+// ---------- Ricorrenti e saldo previsto ----------
+const tens = (v) => Math.round(v / 10) * 10; // una stima al centesimo sembrerebbe un saldo vero
+const perMonth = (list) => list.reduce((a, s) => a + s.perYear, 0) / 12;
+const fixedCosts = () => repeats().filter((s) => s.active && s.kind === 'spesa');
+const everyText = (s) => (s.unit === 'd' ? (s.n === 7 ? 'ogni settimana' : `ogni ${s.n} giorni`) : s.n === 1 ? 'ogni mese' : s.n === 12 ? 'ogni anno' : s.n % 12 ? `ogni ${s.n} mesi` : `ogni ${s.n / 12} anni`);
+const repeatName = (s) => (s.kind === 'investimento' && planName(s.last) ? planName(s.last) : txName(s.last));
+// La scelta sta in meta.ui come le altre preferenze: passa da un dispositivo all'altro e vale finché la serie esiste.
+const setRepeat = (s, value) => { closeDialog(); const { [s.id]: _, ...rest } = state.meta.ui.recurring || {}; saveUi({ recurring: value ? { ...rest, [s.id]: value } : rest }); };
+
+function repeatSheet(s) {
+  const c = s.change, choice = state.meta.ui.recurring?.[s.id];
+  openSheet(repeatName(s), h('div', { class: 'form' },
+    h('div', { class: 'fields-in' }, field('Importo', `${s.stable ? '' : 'circa '}${euro(Math.abs(s.amount), 2)}`), field('Quando', everyText(s)), field('In un anno', `circa ${euro(Math.abs(s.perYear))}`),
+      field(s.active ? 'Prossima volta' : 'Attesa e non vista', s.active && s.next <= new Date().toISOString().slice(0, 10) ? 'dopo l\'ultimo documento' : fmtDate(s.next))),
+    c ? h('p', { class: 'callout' }, `Da ${euro(c.from, 2)} a ${euro(c.to, 2)}, primo addebito nuovo ${longDate(c.date)}.`) : null,
+    h('h3', { class: 'subhead' }, s.items.length > 12 ? `Ultimi 12 di ${s.items.length}` : 'Tutti i movimenti'),
+    h('div', { class: 'fields-in' }, ...s.items.slice(-12).reverse().map((t) => field(fmtDate(t.date), euro(t.amount, 2)))),
+    h('div', { class: 'btn-row' },
+      !s.active ? h('button', { class: 'btn primary', type: 'button', onclick: () => setRepeat(s, 'si') }, 'Conta ancora') : choice === 'si' ? h('button', { class: 'btn soft', type: 'button', onclick: () => setRepeat(s) }, 'Non contarla più') : null,
+      h('button', { class: 'btn soft', type: 'button', onclick: () => { setRepeat(s, 'no'); toast('Tolta dalle ricorrenti.'); } }, 'Non è ricorrente'))));
+}
+const repeatRow = (s, sub) => row({ look: lookOf(s.last), name: repeatName(s), sub: sub || cap(everyText(s)), value: `${s.stable ? '' : '≈ '}${euro(Math.abs(s.amount), 2)}`, valueClass: s.amount > 0 ? 'good' : '', onclick: () => repeatSheet(s) });
+
+function renderRecurring(main) {
+  const f = outlook(), all = repeats(), fixed = fixedCosts(), hidden = Object.values(state.meta.ui.recurring || {}).filter((v) => v === 'no').length;
+  const end = Object.values(balances()).map((b) => b.date).sort()[0];
+  main.append(...(f && !f.short ? outlookCards(f) : [card('', title('Quanto ti resta a fine mese'), h('p', { class: 'muted' }, !f ? 'Per la previsione serve il saldo scritto in un estratto conto: caricane uno da Documenti.'
+    : `L'ultimo saldo è di ${f.age} giorni fa e prima ci sono troppo pochi movimenti per arrivare fino a oggi con una stima. Carica un estratto conto più recente o altri più vecchi.`), h('button', { class: 'btn soft', onclick: () => go('documenti') }, 'Vai a Documenti'))]));
+
+  // Rincari dell'ultimo anno di dati.
+  const yearAgo = end ? globalThis.FinanzeExpected.addMonths(end, -12) : '';
+  const raised = fixed.filter((s) => s.change && s.change.to > s.change.from && s.change.date > yearAgo);
+  if (raised.length) main.append(card('', title('Rincari'), h('div', { class: 'rows' }, ...raised.map((s) => row({ look: lookOf(s.last), name: repeatName(s), sub: `Da ${euro(s.change.from, 2)} a ${euro(s.change.to, 2)} · ${longDate(s.change.date)}`,
+    value: `+${euro((s.change.to - s.change.from) * s.perYear / s.amount, 0)}`, valueSub: 'in un anno', valueClass: 'warn', onclick: () => repeatSheet(s) })))));
+
+  const list = (items) => h('div', { class: 'rows' }, ...items.map((s) => repeatRow(s)));
+  const left = card('', title('Uscite fisse', fixed.length ? h('span', { class: 'muted small' }, `circa ${euro(-perMonth(fixed))} al mese`) : null), fixed.length ? list(fixed) : h('p', { class: 'muted' }, 'Nessuna uscita che si ripete con regolarità. Di solito servono almeno tre pagamenti.'),
+    note('Una spesa entra qui quando i suoi movimenti tornano a distanze regolari. Toccala per vedere i pagamenti o per toglierla.'));
+  const inflow = all.filter((s) => s.active && s.kind === 'entrata'), plans = all.filter((s) => s.active && s.kind === 'investimento');
+  // Una serie appena interrotta può essere una disdetta, oppure un pagamento passato altrove: lo sa solo la persona.
+  const gone = all.filter((s) => !s.active && s.kind !== 'escluso' && yearAgo && s.last.date > yearAgo);
+  const more = [inflow.length ? card('', title('Entrate regolari'), list(inflow)) : null, plans.length ? card('', title('Investimenti regolari'), list(plans)) : null].filter(Boolean);
+  const ended = gone.length ? card('', title('Non si vedono più'), h('p', { class: 'muted small' }, 'Erano regolari e poi si sono fermate. Non contano nella previsione: se una continua, toccala.'), h('div', { class: 'rows' }, ...gone.map((s) => repeatRow(s, `Ultima volta ${longDate(s.last.date)}`)))) : null;
+  const side = ended || more.length ? h('div', { class: 'stack' }, ...(ended ? [ended] : more)) : null;
+  main.append(side ? cols('c11', h('div', { class: 'stack' }, left, ...(ended ? more : [])), side) : left);
+  if (hidden) main.append(h('button', { class: 'btn soft', onclick: () => saveUi({ recurring: Object.fromEntries(Object.entries(state.meta.ui.recurring).filter(([, v]) => v !== 'no')) }) }, hidden === 1 ? 'Rimetti quella che hai tolto' : `Rimetti le ${hidden} che hai tolto`));
+}
+
+function outlookCards(f) {
+  const old = f.age > 31, amount = (v) => `${v > 0 ? '+' : ''}${euro(tens(v))}`, known = f.events.filter((e) => e.sure).length;
+  const line = (sure) => f.months.map((m, i) => (sure ? m.sure : !m.sure || !f.months[i + 1] || !f.months[i + 1].sure) ? m.value : null);
+  const names = [{ name: 'Saldo vero', color: COLORS.income }, { name: 'Stima', color: COLORS.spend }];
+  return [cols('c12', lead(`≈ ${euro(tens(f.end))}`, `previsti il ${longDate(f.until)}, partendo dal saldo ${old ? `di ${f.age} giorni fa` : `al ${fmtDate(f.from)}`}`,
+    field('Di solito tra', `${euro(tens(f.low))} e ${euro(tens(f.high))}`), field(`Saldo vero al ${fmtDate(f.from)}`, euro(f.start, 2)), f.income ? field('Entrate regolari', amount(f.income), 'good') : null, f.fixed ? field('Uscite fisse', amount(f.fixed)) : null,
+    f.invested ? field('Investimenti regolari', amount(f.invested)) : null, field('Altre spese, come al solito', amount(f.other))),
+  card('main-chart', title('Saldo a fine mese', legend(names)), chart((box) => lineChart(box, { months: f.months.map((m) => m.month), height: isWide() ? 240 : 190, label: 'Saldo vero e stimato a fine mese', series: [
+    { ...names[0], area: true, values: line(true) }, { ...names[1], dash: true, values: line(false) }] })),
+    note(`Parto dall'ultimo saldo scritto nei documenti e aggiungo quello che torna con regolarità${known ? ', con il netto vero per le buste paga già caricate' : ''}. Le altre spese sono stimate da periodi della stessa durata nell'ultimo anno. Restano fuori le spese e gli spostamenti straordinari, come un viaggio grande o un bonifico per investire.`))),
+  f.hole ? h('p', { class: 'callout' }, `Tra l'estratto conto del ${fmtDate(f.from)} e i movimenti dal ${fmtDate(f.hole)} manca un pezzo: parto dall'estratto.`) : null,
+  f.left ? h('p', { class: 'callout' }, `${f.left === 1 ? 'Un conto resta' : `${f.left} conti restano`} fuori: l'ultimo saldo è troppo vecchio per una stima.`) : null,
+  old ? notice(`Il saldo di partenza è di ${f.age} giorni fa: carica i movimenti recenti per una stima più precisa`, () => go('documenti')) : null].filter(Boolean);
 }
 
 // ---------- Casa ----------

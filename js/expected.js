@@ -102,5 +102,5 @@
     return { due, sent };
   }
 
-  g.FinanzeExpected = { expectedDocs, reminderPref, reminderDate, toNotify };
+  g.FinanzeExpected = { expectedDocs, reminderPref, reminderDate, toNotify, addDays, addMonths, days };
 })(typeof self !== 'undefined' ? self : globalThis);
