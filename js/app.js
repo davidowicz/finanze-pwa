@@ -18,7 +18,7 @@ const dueDocs = () => expectedDocs().filter((d) => prefOf(d.series).on !== false
 const proposals = () => [...new Set(expectedDocs().map((d) => d.series))].filter((s) => prefOf(s).on === undefined);
 import { CATEGORIES, UNCATEGORIZED, DEFAULT_RULES, INVEST_CATEGORIES, KIND_LABELS, categorize, categoryKind, matchesRule, addCustomCategories, removeCustomCategory, customCategories } from './categories.js';
 import * as drive from './drive.js';
-import { CLIENT_ID } from './config.js';
+import { CLIENT_ID, APP_VERSION } from './config.js';
 import { META_KEYS, STATE_VERSION, pack, unpack, merge, trustedBase, wrap, canon } from './sync.js';
 import { summarize, monthlySeries, phaseStats, dataBounds, GROUPS, monthKey, monthRange, investStats, investCandidates, salaryStats, completeUntil, inPeriod, effDate } from './stats.js';
 import { lineChart, barChart, hBarChart, euro, monthLabel } from './charts.js';
@@ -1344,9 +1344,7 @@ function renderSettings(main) {
     group('regole', 'rule', 'Regole automatiche', plural(state.rules.length, 'regola tua', 'regole tue'), false, ruleSettings()),
     group('dati', 'list', 'Dati presenti', b ? `${state.txs.length.toLocaleString('it-IT')} movimenti dal ${fmtDate(b.min)}` : 'Nessun movimento', false, dataSettings(b)),
   ];
-  // La cache del service worker porta il nome della versione in uso.
-  const version = h('p', { class: 'source', id: 'app-version' }, WHERE());
-  globalThis.caches?.keys().then((k) => { const v = k.filter((x) => /^finanze-v\d+$/.test(x)).sort((a, c) => a.slice(9) - c.slice(9)).at(-1); if (v) version.textContent = `Versione ${v.slice(9)}. ${WHERE()}`; }).catch(() => {});
+  const version = h('p', { class: 'source', id: 'app-version' }, `Versione ${APP_VERSION}. ${WHERE()}`);
   main.append(h('div', { class: 'cols c11 settings' }, h('div', { class: 'stack' }, ...left), h('div', { class: 'stack' }, ...right)), version);
 }
 
