@@ -1,6 +1,6 @@
 // Service worker: tiene in cache i file dell'app così funziona anche offline.
 // I dati non passano di qui: stanno in IndexedDB.
-const VERSION = 'finanze-v27'; // insieme ad APP_VERSION in js/config.js
+const VERSION = 'finanze-v28'; // insieme ad APP_VERSION in js/config.js
 importScripts('./js/expected.js'); // globalThis.FinanzeExpected
 const FILES = [
   './', './index.html', './manifest.webmanifest', './css/app.css', './fonts/geist.woff2',

@@ -4,4 +4,4 @@
 export const CLIENT_ID = '';
 
 // Versione mostrata in fondo a Impostazioni: va alzata insieme a VERSION in sw.js.
-export const APP_VERSION = 27;
+export const APP_VERSION = 28;

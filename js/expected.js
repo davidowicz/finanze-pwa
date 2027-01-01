@@ -1,6 +1,6 @@
 // Prossimi documenti periodici, ricavati solo da quelli già letti: nessun calendario scritto nel codice.
 // Ogni documento letto lascia in meta.issued { series, label, periodEnd, months, issued } (vedi periodic.js). Da qui:
-//  - la cadenza è la distanza più frequente tra un periodo e il successivo;
+//  - la cadenza è la distanza in mesi che spiega meglio i documenti arrivati e quelli che non ci sono;
 //  - la data d'uscita presunta viene dai giorni passati, le altre volte, tra fine periodo ed emissione.
 // Script classico (non modulo): lo usano sia la PWA (import) sia il service worker (importScripts)
 // per le notifiche in background. Espone globalThis.FinanzeExpected.
@@ -20,16 +20,25 @@
     return `${Math.floor(to / 12)}-${String((to % 12) + 1).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
   }
 
-  // Mesi tra un documento e il successivo: la distanza più frequente (a parità, la più corta).
-  // Con un documento solo vale la durata del periodo che dichiara.
-  function cadence(docs) {
-    const count = new Map();
-    for (let i = 1; i < docs.length; i++) {
-      const n = monthIndex(docs[i].periodEnd) - monthIndex(docs[i - 1].periodEnd);
-      if (n > 0) count.set(n, (count.get(n) || 0) + 1);
+  // Mesi tra un documento e il successivo. Si prova ogni distanza vista tra i documenti, contando all'indietro
+  // dall'ultimo, e vince quella che spiega meglio la storia: pochi documenti fuori dal ritmo e poche uscite a vuoto.
+  // Così un documento straordinario tra due semestrali non li fa passare per trimestrali, e un PDF mai caricato
+  // non allunga il ritmo di una serie regolare. Con un documento solo vale la durata del periodo che dichiara.
+  function cadence(docs, newest) {
+    const at = [...new Set(docs.map((d) => monthIndex(d.periodEnd)))], last = docs.at(-1);
+    if (at.length < 2) return last.months || null;
+    const slowest = Math.max(0, ...docs.filter((d) => d.issued).map((d) => days(d.periodEnd, d.issued)));
+    const gaps = new Set(at.flatMap((a) => at.map((b) => a - b)).filter((n) => n > 0));
+    let best = null;
+    for (const n of [...gaps].sort((a, b) => a - b)) {
+      const hits = at.filter((a) => (at.at(-1) - a) % n === 0).length;
+      let slots = Math.floor((at.at(-1) - at[0]) / n) + 1;
+      // Uscite già passate dopo l'ultimo documento, al massimo due: oltre, la serie è finita e non dice più nulla del ritmo.
+      for (let i = 1; i <= 2 && addDays(addMonths(last.periodEnd, n * i), slowest) < newest; i++) slots++;
+      const score = (2 * hits) / (slots + at.length); // media armonica tra uscite riuscite e documenti spiegati
+      if (!best || score > best.score + 1e-9) best = { n, score };
     }
-    if (count.size) return [...count].sort((a, b) => b[1] - a[1] || a[0] - b[0])[0][0];
-    return docs.at(-1).months || null;
+    return best.n;
   }
 
   // Giorni tra fine periodo ed emissione. Se lo stesso mese dell'anno c'è già almeno due volte conta quello
@@ -57,7 +66,7 @@
     const out = [];
     for (const [series, list] of bySeries) {
       const docs = list.sort((a, b) => (a.periodEnd < b.periodEnd ? -1 : 1));
-      const months = cadence(docs), last = docs.at(-1), found = [];
+      const months = cadence(docs, newest), last = docs.at(-1), found = [];
       if (!months) continue;
       for (let i = 1; i <= 24; i++) {
         const periodEnd = addMonths(last.periodEnd, months * i), d = delay(docs, periodEnd);
