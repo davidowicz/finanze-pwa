@@ -2,7 +2,7 @@
 
 PWA che legge gli estratti conto PDF di Intesa Sanpaolo (e, facoltativo, la "Lista movimenti" in Excel) e mostra entrate, uscite, risparmi e investimenti per fase di vita.
 Gira tutta nel browser: nessun server, nessuna build, nessuna dipendenza da installare.
-I movimenti restano nel dispositivo (IndexedDB); il repository contiene solo il codice.
+I dati stanno sui tuoi dispositivi (IndexedDB) e nel tuo Google Drive, che li tiene uguali ovunque; il repository contiene solo il codice.
 
 ## Struttura
 
@@ -19,11 +19,13 @@ I movimenti restano nel dispositivo (IndexedDB); il repository contiene solo il 
 | `js/stats.js` | Totali, serie mensili, statistiche per fase, investimenti e piani di accumulo |
 | `js/charts.js` | Grafici SVG scritti a mano |
 | `js/db.js` | Archivio IndexedDB |
+| `js/sync.js` | Unione dei dati tra dispositivi (solo logica: niente rete né schermate) |
+| `js/config.js` | ID client Google dell'app, uguale per tutti gli utenti |
 | `js/payslip.js` | Buste paga: riconoscimento, mese e nome del file, importi (cedolini Zucchetti, Cineca e a caselle), certificazioni uniche, confronto con il conto |
 | `js/sorting.js` | Decide quali PDF su Drive spostare o rinominare quando sincronizzi |
 | `js/compare.js`, `js/tax.js` | Confronto annuo tra lavori; IRPEF e detrazioni per anno |
 | `js/splitwise.js` | Export CSV dei gruppi Splitwise: lettura, abbinamento ai movimenti del conto, quota tua per casa e viaggi |
-| `js/drive.js` | Lettura e riordino della cartella Google Drive (facoltativa) |
+| `js/drive.js` | Google Drive: accesso, file dei dati dell'app, lettura e riordino della cartella dei documenti |
 | `sw.js`, `manifest.webmanifest`, `icons/` | Installazione come app e funzionamento offline |
 | `vendor/xlsx.full.min.js` | SheetJS 0.18.5 per leggere i file Excel |
 | `vendor/pdfjs/` | pdf.js 6.5 (Mozilla, licenza Apache 2.0) per leggere i PDF |
@@ -88,7 +90,7 @@ Per aggiungere una sezione: una riga in `SECTIONS` (`js/app.js`) con nome, doman
 - **Entrate:** gli stipendi contano nel mese di competenza ("competenze mese di giugno" accreditate a luglio vanno a giugno). Il tasso di risparmio è calcolato sul reddito da lavoro (stipendi e compensi); aiuti di famiglia, rimborsi e altre entrate sono "entrate straordinarie" e restano fuori dal tasso. I mesi in fondo ai dati senza stipendio ancora arrivato sono esclusi da medie e grafici. In Lavoro, "Stipendio e scatti" separa gli aumenti che durano dagli importi una tantum.
 - **Investimenti ricorrenti e una tantum:** i PAC (stessa causale ripetuta almeno tre volte) sono "PAC al mese"; sottoscrizioni singole e bonifici per investire sono "una tantum".
 - **Fasi:** inserisci nome, inizio e fine di ogni fase in Risparmi; la fase in corso può restare senza fine. Le medie dividono per i mesi che hanno movimenti, quindi un estratto mancante non le abbassa.
-- **Più dispositivi:** ogni dispositivo (e ogni indirizzo: `localhost` e GitHub Pages sono separati) ha i suoi dati. Per allinearli esporta un backup da uno e importalo nell'altro: per ogni regola, fase e categoria scelta a mano vince la modifica più recente, quindi importare un backup vecchio non annulla le correzioni fatte dopo.
+- **Più dispositivi:** accedi con Google e ritrovi tutto (vedi "Stessi dati su ogni dispositivo"). `localhost` e GitHub Pages contano come due dispositivi.
 - **Prossimi documenti:** la PWA legge nel testo di ogni PDF della banca il periodo e la data di emissione, ne ricava ogni quanto esce quel tipo di documento e quanti giorni ci mette, e in Documenti propone un avviso per l'uscita presunta del prossimo. Non ci sono date scritte nel codice: una serie nuova compare da sola e una che si interrompe sparisce (`js/periodic.js` legge, `js/expected.js` prevede). Con gli avvisi accesi e l'app installata, Chrome su Android controlla circa una volta al giorno anche ad app chiusa (dipende da Chrome e da quanto usi l'app: non è garantito). In Impostazioni → Notifiche c'è l'elenco degli avvisi attivi: toccandone uno scegli quando arriva (da una settimana prima a due dopo l'uscita presunta) e se si ripete finché non carichi il documento.
 - **Casa e viaggi, spese divise (Splitwise):** su Splitwise apri un gruppo, ingranaggio, "Export as spreadsheet". Il CSV si carica da Documenti, come gli altri, oppure si mette su Drive nella sottocartella `splitwise`, che Sincronizza legge da sola. Le API di Splitwise non si possono chiamare dal browser (niente CORS). Il file non contiene il nome del gruppo: si usa quello del file se non è un generico `export (3).csv`, altrimenti lo proponiamo noi e si corregge con "Modifica", come il tipo (casa, viaggio, spese miste e più viaggi, non contare). Un gruppo esportato di nuovo si aggiorna, non raddoppia. Se il riordino è attivo, Sincronizza rinomina su Drive gli `export (3).csv` dei gruppi a cui hai dato un nome.
 - **Più viaggi in un gruppo solo:** un gruppo di spese miste viene diviso in viaggi, riconosciuti da date ravvicinate con voli, alloggi o trasporti, comprese le prenotazioni dei 3 mesi prima. In Impostazioni → Splitwise, sotto il gruppo, si correggono nome, date e spese di ogni viaggio, se ne aggiungono o se ne tolgono. Il resto conta nelle categorie di tutti i giorni. Riesportando il gruppo si aggiungono solo i viaggi nuovi. I gruppi importati con versioni precedenti si aggiornano da soli all'apertura.
@@ -98,17 +100,33 @@ Per aggiungere una sezione: una riga in `SECTIONS` (`js/app.js`) con nome, doman
   - Casa e Viaggi seguono il periodo scelto: la tua quota delle spese divise, chiunque le abbia pagate, più quello che hai pagato solo tu dal conto. I pagamenti fatti nei giorni di un viaggio e categorizzati "Viaggi" finiscono in quel viaggio.
   - Nei totali ogni spesa divisa conta per la tua quota: al movimento del conto si aggiunge una rettifica pari al tuo saldo in quella spesa (pagato meno quota), e i pareggi trovati sul conto non contano. Le rettifiche valgono solo nei mesi con movimenti e si vedono in Movimenti filtrando per categoria. La spunta "Nei totali conta la mia quota" le spegne.
   - Una caparra persa e divisa rettifica il mese in cui il deposito è uscito dal conto. Il file riporta solo i saldi: se una spesa l'hanno pagata in più persone, tu compreso, la tua quota è stimata da quella degli altri (i totali restano esatti). Le spese in valuta diversa dall'euro non sono contate.
-- **Backup:** Impostazioni → Backup → "Esporta backup", poi salva il file su Drive. I dati vivono solo nel browser che li ha importati: senza backup, cancellare i dati di Chrome li cancella. Per vedere gli stessi dati sul PC, importa lì lo stesso backup.
+- **Backup:** facoltativo, perché i dati sono già su Drive. Impostazioni → Backup → "Esporta backup" ne fa una copia da tenere dove vuoi; "Importa" la unisce a quello che c'è: vince la modifica più recente, e importare un backup vecchio non annulla le correzioni fatte dopo.
 
-## Google Drive (facoltativo)
+## Stessi dati su ogni dispositivo
 
-Con questa configurazione la PWA legge da sola la cartella Drive degli estratti conto: un tocco su Sincronizza (in Home e in Documenti sul telefono, in fondo al menu sul computer) importa i PDF nuovi o cambiati. Una PWA non può guardare la cartella da chiusa: il controllo avviene quando la apri e tocchi Sincronizza; dopo 7 giorni dall'ultimo controllo la Home te lo ricorda.
+Google Drive fa da archivio comune: nessun server. Ogni dispositivo ha la sua copia, che funziona anche offline, e la unisce a un file nello spazio nascosto dell'app nel Drive della persona (`appDataFolder`, file `finanze-dati.json.gz`).
+
+- **Cosa c'è dentro:** movimenti con le categorie scelte a mano, categorie nuove, regole, fasi, gruppi Splitwise e viaggi, dati letti da rendiconti, cedole e buste paga, correzioni ai lavori, avvisi scelti, ordine delle sezioni, cartella dei documenti e quali PDF sono già stati letti. Restano sul singolo dispositivo il permesso di Google, quello per le notifiche e l'elenco degli ultimi caricamenti.
+- **Quando:** a ogni Sincronizza. Google dà al browser un permesso di un'ora, e rinnovarlo richiede un tocco: in quell'ora le modifiche partono da sole dopo pochi secondi e quelle degli altri dispositivi arrivano quando apri l'app. Scaduta l'ora, l'app scrive "Modifiche da sincronizzare" finché non tocchi Sincronizza.
+- **Come si uniscono:** l'app confronta ogni voce con l'ultima versione sincronizzata. Quello che è cambiato da una parte sola passa dall'altra, cancellazioni comprese; se la stessa voce è cambiata in due posti vale la modifica più recente, e una categoria scelta a mano vince sempre su una automatica. I movimenti non vengono mai cancellati. La prima volta su un dispositivo i dati si sommano, senza togliere niente, e l'app mette da parte una copia di com'era prima (Impostazioni → Backup).
+- **Due dispositivi che salvano insieme:** il file ricorda i salvataggi precedenti. Se uno è stato sovrascritto, l'app se ne accorge e torna a sommare invece di cancellare. Lo stesso se il file su Drive sparisce: lo ricrea dai dati del dispositivo.
+- **Un account per dispositivo:** con dati già presenti l'app rifiuta un altro account Google, per non mescolare due persone. Prima si cancellano i dati dal dispositivo (Impostazioni → Dati presenti).
+- **Per togliere i dati da Drive:** drive.google.com → Impostazioni → Gestisci app → Finanze PWA → elimina i dati nascosti dell'app. Scollegare l'app da Drive li elimina allo stesso modo.
+
+Un dato nuovo da sincronizzare si aggiunge in `pack` e `unpack` (`js/sync.js`). Se cambia il significato di quelli esistenti va alzato `STATE_VERSION`: le versioni vecchie dell'app smettono di scrivere finché non si aggiornano.
+
+**Utenti nuovi.** Chi apre l'app vuota vede solo "Accedi con Google"; poi l'app crea (o riusa) la cartella `finanze` nel suo Drive. Perché non debba indicare un ID client, mettilo in `js/config.js`. Finché il progetto Google è in "Testing" possono entrare solo gli account elencati tra gli utenti di test, al massimo 100; per aprirla a tutti serve la verifica di Google, che per l'accesso completo a Drive (scope `drive`) è impegnativa. Lo spazio nascosto (`drive.appdata`) non la richiede.
+
+## Google Drive
+
+La PWA legge da sola la cartella Drive degli estratti conto: un tocco su Sincronizza (in Home e in Documenti sul telefono, in fondo al menu sul computer) importa i PDF nuovi o cambiati. Una PWA non può guardare la cartella da chiusa: il controllo avviene quando la apri e tocchi Sincronizza; dopo 7 giorni dall'ultimo controllo la Home te lo ricorda.
 
 1. Vai su https://console.cloud.google.com e crea un progetto, per esempio "Finanze PWA".
 2. API e servizi → Libreria → cerca "Google Drive API" → Abilita.
-3. Google Auth Platform (schermata di consenso OAuth): pubblico "Esterno", stato "Testing", aggiungi il tuo account Gmail tra gli utenti di test. Come scope aggiungi `https://www.googleapis.com/auth/drive.readonly`.
+3. Google Auth Platform (schermata di consenso OAuth): pubblico "Esterno", stato "Testing", aggiungi il tuo account Gmail tra gli utenti di test. Come scope aggiungi `https://www.googleapis.com/auth/drive`, `https://www.googleapis.com/auth/drive.readonly` e `https://www.googleapis.com/auth/drive.appdata` (lo spazio nascosto con i dati dell'app).
 4. Credenziali → Crea credenziali → ID client OAuth → tipo "Applicazione web". In "Origini JavaScript autorizzate" metti `https://davidowicz.github.io` e, per le prove sul PC, `http://localhost:8000`.
-5. Copia l'ID client (finisce con `.apps.googleusercontent.com`) nella PWA (Impostazioni → Google Drive), incolla il link della cartella Drive e tocca Sincronizza.
+5. Copia l'ID client (finisce con `.apps.googleusercontent.com`) in `js/config.js`: vale per tutti i dispositivi e non è una password. In alternativa si incolla su ogni dispositivo in Impostazioni → Google Drive → Avanzate.
+6. Apri l'app e tocca "Accedi con Google".
 
 La cartella può avere sottocartelle (es. `finanze/estratti conto`, `finanze/investimenti/rendiconti titoli`): la PWA le legge fino a tre livelli, tranne quelle il cui nome inizia con `_` (es. `_da_eliminare`).
 
@@ -117,9 +135,9 @@ La cartella può avere sottocartelle (es. `finanze/estratti conto`, `finanze/inv
 - Un file già nella cartella giusta non si sposta, nemmeno se sta in una sottocartella creata da te; viene rinominato solo se il nome non comincia con una data (le buste paga solo se non hanno il formato `2026-10 Busta paga.pdf`).
 - Se il mese di una busta paga non è chiaro, la PWA lo chiede. Ogni datore ha la sua sottocartella: se manca viene creata con la prima parola del nome (per gli atenei `polito`, `unibo`…), se ne hai già fatta una, anche abbreviata, viene usata quella. Scansioni e PDF con password vanno messi in `buste paga` o già nella sottocartella del datore: lì la PWA sa già cosa sono e chiede solo il mese.
 - I doppioni e i PDF non riconosciuti restano dove sono. Niente viene cancellato.
-- Il riordino chiede a Google il permesso di scrittura (scope `https://www.googleapis.com/auth/drive`, da aggiungere accanto a `drive.readonly`). Per tornare alla sola lettura togli la spunta "Riordina i file quando sincronizzo".
+- Il riordino chiede a Google il permesso di scrittura (scope `https://www.googleapis.com/auth/drive`). Per tornare alla sola lettura togli la spunta "Riordina i file quando sincronizzo".
 
-Cose da sapere: Google mostra l'avviso "app non verificata" (Avanzate → Vai a Finanze PWA), perché l'app accede a Drive e non è pubblicata. Con il progetto in stato Testing l'autorizzazione scade ogni 7 giorni e va ridata con un tocco. L'accesso dura un'ora per volta, vale anche se chiudi e riapri l'app e resta solo nel browser (non nel backup). Dopo la prima volta l'app ricorda l'account e Google non chiede più quale usare; per cambiarlo: Impostazioni → Google Drive → Cambia account.
+Cose da sapere: Google mostra l'avviso "app non verificata" (Avanzate → Vai a Finanze PWA), perché l'app accede a Drive e non è pubblicata. Con il progetto in stato Testing l'autorizzazione scade ogni 7 giorni e va ridata con un tocco. L'accesso dura un'ora per volta, vale anche se chiudi e riapri l'app e resta solo nel browser (non nel backup). Dopo la prima volta l'app ricorda l'account e Google non chiede più quale usare.
 
 ## Modificare il codice
 

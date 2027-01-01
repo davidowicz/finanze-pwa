@@ -18,6 +18,8 @@ const dueDocs = () => expectedDocs().filter((d) => prefOf(d.series).on !== false
 const proposals = () => [...new Set(expectedDocs().map((d) => d.series))].filter((s) => prefOf(s).on === undefined);
 import { CATEGORIES, UNCATEGORIZED, DEFAULT_RULES, INVEST_CATEGORIES, KIND_LABELS, categorize, categoryKind, matchesRule, addCustomCategories, removeCustomCategory, customCategories } from './categories.js';
 import * as drive from './drive.js';
+import { CLIENT_ID } from './config.js';
+import { META_KEYS, STATE_VERSION, pack, unpack, merge, trustedBase, wrap, canon } from './sync.js';
 import { summarize, monthlySeries, phaseStats, dataBounds, GROUPS, monthKey, monthRange, investStats, investCandidates, salaryStats, completeUntil, inPeriod, effDate } from './stats.js';
 import { lineChart, barChart, hBarChart, euro, monthLabel } from './charts.js';
 import { h, icon, tile, categoryLook, title, card, big, field, link, source, legend, bar, splitBar, notice, row, toggle, signed, sPct, scene } from './ui.js';
@@ -49,7 +51,9 @@ function toast(msg) {
 
 // ---------- Dati ----------
 async function load() {
-  addCustomCategories(await db.getMeta('customCategories', []));
+  const own = await db.getMeta('customCategories', []);
+  for (const c of customCategories()) removeCustomCategory(c.name);
+  addCustomCategories(own);
   [state.txs, state.rules, state.phases] = await Promise.all([db.getAll('tx'), db.getAll('rules'), db.getAll('phases')]);
   state.rules.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
   state.meta = {
@@ -67,6 +71,8 @@ async function load() {
     reminders: await db.getMeta('reminders', {}),
     splitwise: await db.getMeta('splitwise', { me: '', count: true, groups: [] }),
     ui: await db.getMeta('ui', {}), // sezioni: ordine e quali sono spente
+    sync: await db.getMeta('syncInfo', {}), // { account, email, at, dirty }: vale solo per questo dispositivo
+    beforeSync: (await db.getMeta('beforeSync', null))?.exportedAt || null,
   };
   if (upgradeGroups(state.meta.splitwise.groups)) await db.setMeta('splitwise', state.meta.splitwise);
 }
@@ -259,14 +265,17 @@ const toList = (filter = {}) => { state.filter = { q: '', category: '', only: ''
 const toCategory = (name) => toList(name === UNCATEGORIZED ? { only: 'uncat' } : { category: name });
 const toSettings = (id) => { state.open.add(id); go('impostazioni'); requestAnimationFrame(() => document.getElementById(id)?.scrollIntoView({ block: 'start' })); };
 async function syncNow() {
-  const cfg = state.meta.drive;
-  if (!cfg.clientId || !drive.folderIdFrom(cfg.folder)) { toast('Prima collega la cartella Google Drive.'); toSettings('drive'); return; }
+  if (state.busy) { toast('Sto ancora lavorando sui documenti: riprova tra poco.'); return; }
+  if (!await signIn()) return;
+  if (!drive.folderIdFrom(state.meta.drive.folder)) { folderSheet(); return; }
   if (state.view !== 'documenti') go('documenti');
-  await syncDrive();
+  await working(syncDrive);
+  await syncState().catch((err) => toast(`Drive: ${err.message || err}`)); // quello appena letto, per gli altri dispositivi
 }
 
 function lastSyncText() {
   const last = state.meta.drive.lastSync;
+  if (state.meta.sync.account && state.meta.sync.dirty) return 'Modifiche da sincronizzare';
   if (!last) return '';
   return last.slice(0, 10) === new Date().toISOString().slice(0, 10) ? `Aggiornato alle ${new Date(last).toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' })}` : `Aggiornato il ${longDate(last.slice(0, 10)).replace(/ \d{4}$/, '')}`;
 }
@@ -325,9 +334,9 @@ const onMount = (fn) => (state.after ? state.after.push(fn) : requestAnimationFr
 function chart(draw) { const box = h('div', { class: 'chart' }); onMount(() => draw(box)); return box; }
 
 function emptyState(main) {
-  main.append(card('empty', h('h2', {}, 'Cominciamo dai tuoi documenti'),
-    h('p', { class: 'muted' }, 'Carica gli estratti conto PDF di Intesa Sanpaolo, oppure un backup fatto su un altro dispositivo. Restano solo qui.'),
-    uploadButton()));
+  main.append(card('empty', h('h2', {}, state.meta.sync.account ? 'Cominciamo dai tuoi documenti' : 'I tuoi conti, su ogni dispositivo'),
+    h('p', { class: 'muted' }, state.meta.sync.account ? 'Carica gli estratti conto PDF di Intesa Sanpaolo: l\'app li archivia nel tuo Google Drive.' : 'Accedi con Google: se usi già l\'app altrove ritrovi tutto, altrimenti prepariamo il tuo spazio su Drive. I dati stanno solo nel tuo Drive e sui tuoi dispositivi.'),
+    state.meta.sync.account ? uploadButton() : h('div', { class: 'upload' }, h('button', { class: 'btn primary large', onclick: firstAccess }, 'Accedi con Google'))));
 }
 
 // Spiegazioni lunghe: dietro una riga da toccare.
@@ -363,7 +372,7 @@ function filled(byMonth) {
 function renderHome(main) {
   main.append(header('Home', { actions: [h('button', { class: 'icon-btn only-phone', 'aria-label': 'Impostazioni', onclick: () => go('impostazioni') }, icon('settings'))] }));
   // Sul computer Sincronizza è già nel menu a sinistra, sul telefono sta qui.
-  main.append(h('div', { class: 'home-sync only-phone' }, h('span', { class: 'muted small' }, lastSyncText() || 'Documenti da Google Drive'), h('button', { class: 'btn fill round', onclick: syncNow }, icon('sync', 18), 'Sincronizza')));
+  if (state.txs.length || state.meta.sync.account) main.append(h('div', { class: 'home-sync only-phone' }, h('span', { class: 'muted small', id: 'sync-text' }, lastSyncText() || 'Dati e documenti su Google Drive'), h('button', { class: 'btn fill round', onclick: syncNow }, icon('sync', 18), 'Sincronizza')));
   if (!state.txs.length) return emptyState(main);
   const s = totals();
   const max = Math.max(s.work, s.spending, 1);
@@ -411,7 +420,8 @@ function todoList() {
   if (offer) out.push(notice(offer === 1 ? 'Vuoi un avviso quando esce un documento?' : `Vuoi un avviso quando escono ${offer} documenti?`, () => { go('documenti'); document.getElementById('next-docs')?.scrollIntoView(); }));
   if (toCheck().length && isOn(sectionById('investimenti'))) out.push(notice(toCheck().length === 1 ? 'Un bonifico grande da controllare' : `${toCheck().length} bonifici grandi da controllare`, () => { go('investimenti'); document.getElementById('invest-check')?.scrollIntoView(); }));
   if (state.meta.splitwise.groups.length && !state.meta.splitwise.me) out.push(notice('Scegli chi sei su Splitwise', () => toSettings('splitwise')));
-  if (cfg.clientId && cfg.folder && (!cfg.lastSync || Date.now() - Date.parse(cfg.lastSync) > 7 * 86400000)) out.push(notice('Cerca documenti nuovi su Drive', syncNow));
+  if (!state.meta.sync.account) out.push(notice('Salva i dati su Google Drive per ritrovarli ovunque', syncNow));
+  else if (cfg.folder && (!cfg.lastSync || Date.now() - Date.parse(cfg.lastSync) > 7 * 86400000)) out.push(notice('Cerca documenti nuovi su Drive', syncNow));
   return out;
 }
 
@@ -595,7 +605,8 @@ function uploadButton() {
   return h('div', { class: 'upload' }, h('button', { class: 'btn primary large', onclick: () => input.click() }, icon('up', 20), 'Carica documenti'), input);
 }
 // Un solo pulsante per tutto: dal tipo di file si capisce chi lo legge.
-async function importFiles(files) {
+const importFiles = (files) => working(() => readFiles(files));
+async function readFiles(files) {
   if (state.view !== 'documenti') go('documenti');
   const is = (f, re) => re.test(f.name);
   // Ogni lettore riscrive il resoconto: con file misti si tengono tutti, uno sotto l'altro.
@@ -1310,6 +1321,7 @@ function newCategoryFields(defaultKind = 'spesa') {
 }
 
 // ---------- Impostazioni ----------
+const WHERE = () => (state.meta.sync.account ? 'I dati stanno su questo dispositivo e nel tuo Google Drive.' : 'I dati sono solo su questo dispositivo.');
 function renderSettings(main) {
   main.append(header('Impostazioni', { back: 'home', period: false }));
   const cfg = state.meta.drive, sw = state.meta.splitwise, nt = state.meta.notify || {};
@@ -1321,10 +1333,10 @@ function renderSettings(main) {
     return box;
   };
   const left = [
-    group('drive', 'folder', 'Google Drive', cfg.clientId && cfg.folder ? (cfg.lastSync ? `Sincronizzato il ${fmtDate(cfg.lastSync.slice(0, 10))}` : 'Mai sincronizzato') : 'Non collegato', false, driveSettings()),
+    group('drive', 'folder', 'Google Drive', state.meta.sync.account && cfg.folder ? (cfg.lastSync ? `Sincronizzato il ${fmtDate(cfg.lastSync.slice(0, 10))}` : 'Mai sincronizzato') : 'Non collegato', false, driveSettings()),
     group('splitwise', 'users', 'Splitwise', sw.groups.length ? (sw.me ? plural(sw.groups.length, 'gruppo', 'gruppi') : 'Scegli il tuo nome') : 'Nessun gruppo', sw.groups.length && !sw.me, splitwiseSettings()),
     group('notifiche', 'bell', 'Notifiche', alerts ? `${plural(alerts, 'avviso attivo', 'avvisi attivi')}${nt.enabled ? '' : ', solo nella Home'}` : 'Nessun avviso attivo', false, notifySettings()),
-    group('backup', 'shield', 'Backup', days == null ? 'Mai fatto' : days === 0 ? 'Fatto oggi' : `Ultimo: ${plural(days, 'giorno', 'giorni')} fa`, state.txs.length > 0 && (days == null || days > 35), backupSettings()),
+    group('backup', 'shield', 'Backup', days == null ? 'Mai fatto' : days === 0 ? 'Fatto oggi' : `Ultimo: ${plural(days, 'giorno', 'giorni')} fa`, !state.meta.sync.account && state.txs.length > 0 && (days == null || days > 35), backupSettings()),
   ];
   const right = [
     group('sezioni-accese', 'grid', 'Sezioni', `${activeSections().length} accese su ${SECTIONS.length}`, false, [h('p', { class: 'muted small' }, 'Scegli quali vedere e in che ordine.'), h('div', { class: 'btn-row' }, h('button', { class: 'btn soft', onclick: () => { go('sezioni'); state.sorting = true; render(); } }, 'Scegli e riordina'))]),
@@ -1333,16 +1345,17 @@ function renderSettings(main) {
     group('dati', 'list', 'Dati presenti', b ? `${state.txs.length.toLocaleString('it-IT')} movimenti dal ${fmtDate(b.min)}` : 'Nessun movimento', false, dataSettings(b)),
   ];
   // La cache del service worker porta il nome della versione in uso.
-  const version = h('p', { class: 'source', id: 'app-version' }, 'I dati restano solo su questo dispositivo.');
-  globalThis.caches?.keys().then((k) => { const v = k.filter((x) => /^finanze-v\d+$/.test(x)).sort((a, c) => a.slice(9) - c.slice(9)).at(-1); if (v) version.textContent = `Versione ${v.slice(9)}. I dati restano solo su questo dispositivo.`; }).catch(() => {});
+  const version = h('p', { class: 'source', id: 'app-version' }, WHERE());
+  globalThis.caches?.keys().then((k) => { const v = k.filter((x) => /^finanze-v\d+$/.test(x)).sort((a, c) => a.slice(9) - c.slice(9)).at(-1); if (v) version.textContent = `Versione ${v.slice(9)}. ${WHERE()}`; }).catch(() => {});
   main.append(h('div', { class: 'cols c11 settings' }, h('div', { class: 'stack' }, ...left), h('div', { class: 'stack' }, ...right)), version);
 }
 
 function backupSettings() {
   const file = h('input', { type: 'file', accept: '.json,application/json', hidden: true });
-  file.addEventListener('change', async () => { const f = file.files[0]; file.value = ''; if (f) await importJson(f); });
-  return [h('p', { class: 'muted small' }, 'I dati vivono solo in questo browser: esporta un backup e salvalo su Drive. Serve anche per portarli su un altro dispositivo. Importarlo più volte non crea doppioni.'),
-    h('div', { class: 'btn-row' }, h('button', { class: 'btn primary', onclick: exportBackup, disabled: !state.txs.length }, 'Esporta backup'), h('button', { class: 'btn soft', onclick: () => file.click() }, 'Importa backup o regole'), file)];
+  file.addEventListener('change', async () => { const f = file.files[0]; file.value = ''; if (f) await working(() => importJson(f)); });
+  return [h('p', { class: 'muted small' }, state.meta.sync.account ? 'I dati sono già su Google Drive e su ogni dispositivo con cui accedi. Il backup è una copia in più, da tenere dove vuoi. Importarlo più volte non crea doppioni.' : 'I dati vivono solo in questo browser: collega Google Drive, oppure esporta un backup. Importarlo più volte non crea doppioni.'),
+    h('div', { class: 'btn-row' }, h('button', { class: 'btn primary', onclick: exportBackup, disabled: !state.txs.length }, 'Esporta backup'), h('button', { class: 'btn soft', onclick: () => file.click() }, 'Importa backup o regole'), file),
+    state.meta.beforeSync ? h('p', { class: 'muted small' }, `Prima della prima sincronizzazione, il ${fmtDate(state.meta.beforeSync.slice(0, 10))}, questo dispositivo ha messo da parte i suoi dati. `, link('Scarica quella copia', async () => { await shareFile(await db.getMeta('beforeSync'), `finanze-prima-della-sincronizzazione-${state.meta.beforeSync.slice(0, 10)}.json`); })) : null];
 }
 
 function notifySettings() {
@@ -1371,11 +1384,11 @@ function dataSettings(b) {
     state.meta.imports.length ? h('details', {}, h('summary', {}, 'Ultimi caricamenti'), h('div', { class: 'table-wrap' }, h('table', { class: 'table compact' },
       h('thead', {}, h('tr', {}, h('th', {}, 'Quando'), h('th', {}, 'File'), h('th', { class: 'num' }, 'Nuovi'), h('th', { class: 'num' }, 'Doppioni'))),
       h('tbody', {}, ...state.meta.imports.slice(-10).reverse().map((i) => h('tr', {}, h('td', {}, fmtDate(i.at.slice(0, 10))), h('td', { class: 'wrap' }, i.file), h('td', { class: 'num' }, String(i.added)), h('td', { class: 'num' }, String(i.duplicates)))))))) : null,
-    h('h3', { class: 'subhead' }, 'Cancella tutto'), h('p', { class: 'muted small' }, 'Toglie movimenti, regole e fasi da questo dispositivo. Esporta prima un backup.'),
+    h('h3', { class: 'subhead' }, 'Cancella tutto'), h('p', { class: 'muted small' }, state.meta.sync.account ? `Toglie i dati da questo dispositivo. ${state.meta.sync.dirty ? 'Sincronizza prima: ci sono modifiche non ancora su Drive. ' : ''}La copia su Google Drive resta: accedendo di nuovo ritrovi tutto.` : 'Toglie movimenti, regole e fasi da questo dispositivo. Esporta prima un backup.'),
     h('div', { class: 'btn-row' }, h('button', { class: 'btn danger', onclick: async () => {
       if (!confirm('Cancellare tutti i dati da questo dispositivo?')) return;
-      for (const s of ['tx', 'rules', 'phases', 'meta']) await db.clear(s);
-      await drive.forgetToken(); state.period = null; await load(); render(); toast('Dati cancellati.');
+      for (const s of ['meta', 'tx', 'rules', 'phases']) await db.clear(s); // prima meta: senza base la sincronizzazione non cancella niente su Drive
+      await drive.forgetToken(); tabs?.postMessage('tx'); state.period = null; await load(); render(); toast('Dati cancellati.');
     } }, 'Cancella tutti i dati'))];
 }
 
@@ -1436,24 +1449,24 @@ async function enableNotifications() {
 }
 
 function driveSettings() {
-  const cfg = state.meta.drive;
-  const clientId = h('input', { class: 'input', value: cfg.clientId, placeholder: 'ID client OAuth, …apps.googleusercontent.com' });
-  const folder = h('input', { class: 'input', value: cfg.folder, placeholder: 'Link della cartella Drive (con estratti conto e investimenti, anche in sottocartelle)' });
-  const status = h('p', { class: 'muted small' }, cfg.lastSync ? `Ultima sincronizzazione: ${fmtDate(cfg.lastSync.slice(0, 10))}, ${Object.keys(cfg.files || {}).length} file letti.` : 'Mai sincronizzato.');
+  const cfg = state.meta.drive, me = state.meta.sync;
+  const own = h('input', { class: 'input', value: cfg.clientId || '', placeholder: '…apps.googleusercontent.com' });
+  const folder = h('input', { class: 'input', value: cfg.folder, placeholder: 'Link della cartella Drive con i documenti' });
   const sort = h('input', { type: 'checkbox', checked: cfg.sort !== false });
   const save = async () => {
-    cfg.sort = sort.checked;
-    cfg.clientId = clientId.value.trim(); cfg.folder = folder.value.trim();
+    if (folder.value.trim() && !drive.folderIdFrom(folder.value)) { toast('Il link della cartella non è valido.'); return false; }
+    Object.assign(cfg, { sort: sort.checked, clientId: own.value.trim(), folder: folder.value.trim() });
     await db.setMeta('drive', cfg);
+    return true;
   };
-  return [note('Indica la cartella principale (es. “finanze”). Sincronizza legge la cartella e le sue sottocartelle (tranne quelle che iniziano con _) e importa solo i PDF nuovi o cambiati. Se il riordino è attivo, i PDF messi a mano fuori posto vengono spostati nella cartella giusta e rinominati: quelli già in ordine non si toccano e niente viene cancellato. Quando importi PDF dal telefono, la PWA può anche archiviarli qui, già divisi per tipo: per riordinare e archiviare Google chiede il permesso di scrittura. Configurazione nel README, sezione “Google Drive”.', 'Come funziona'),
-    h('div', { class: 'form' }, h('label', {}, 'ID client OAuth', clientId), h('label', {}, 'Cartella', folder),
-      h('label', { class: 'check' }, sort, 'Riordina i file quando sincronizzo')),
+  return [note('Sincronizza fa due cose. Salva i dati dell\'app (categorie, regole, fasi, viaggi, impostazioni e quello che ha letto dai documenti) in uno spazio nascosto del tuo Drive, e li unisce a quelli degli altri dispositivi: se la stessa cosa è cambiata in due posti vale la modifica più recente. Poi legge la cartella dei documenti e le sue sottocartelle (tranne quelle che iniziano con _) e importa i PDF nuovi. Con il riordino attivo i PDF fuori posto vengono spostati e rinominati; niente viene cancellato. Google dà il permesso per un\'ora: in quell\'ora le modifiche partono da sole, dopo basta un tocco su Sincronizza.', 'Come funziona'),
+    h('div', { class: 'form' }, h('label', {}, 'Cartella dei documenti', folder), h('label', { class: 'check' }, sort, 'Riordina i file quando sincronizzo')),
     h('div', { class: 'btn-row' },
-      h('button', { class: 'btn primary', onclick: async () => { await save(); await syncNow(); } }, 'Sincronizza'),
-      h('button', { class: 'btn soft', onclick: async () => { await save(); toast('Impostazioni salvate.'); render(); } }, 'Salva')),
-    status,
-    cfg.account ? h('p', { class: 'muted small' }, `Account Google: ${cfg.account}. `, link('Cambia account', async () => { cfg.account = ''; await db.setMeta('drive', cfg); await drive.forgetToken(); toast('Alla prossima sincronizzazione scegli l\'account.'); render(); })) : null];
+      h('button', { class: 'btn primary', onclick: async () => { if (await save()) await syncNow(); } }, 'Sincronizza'),
+      h('button', { class: 'btn soft', onclick: async () => { if (await save()) { toast('Impostazioni salvate.'); render(); } } }, 'Salva')),
+    h('p', { class: 'muted small' }, me.at ? `Dati sincronizzati il ${fmtDate(me.at.slice(0, 10))} alle ${new Date(me.at).toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' })}${me.dirty ? ', poi modificati' : ''}. ${plural(Object.keys(cfg.files || {}).length, 'documento letto', 'documenti letti')}.` : 'Mai sincronizzato.'),
+    me.email || cfg.account ? h('p', { class: 'muted small' }, `Account Google: ${me.email || cfg.account}. `, me.account ? 'Per usarne un altro cancella prima i dati da questo dispositivo, in “Dati presenti”.' : link('Cambia account', async () => { cfg.account = ''; await db.setMeta('drive', cfg); await drive.forgetToken(); toast('Alla prossima sincronizzazione scegli l\'account.'); render(); })) : null,
+    h('details', { open: !clientId() }, h('summary', {}, 'Avanzate'), h('div', { class: 'form' }, h('label', {}, CLIENT_ID ? 'ID client OAuth tuo, al posto di quello dell\'app' : 'ID client OAuth', own)))];
 }
 
 // Gruppi Splitwise importati: nome e tipo si correggono qui.
@@ -1463,7 +1476,7 @@ function splitwiseSettings() {
   const file = h('input', { type: 'file', accept: '.csv,text/csv', multiple: true, hidden: true });
   file.addEventListener('change', async () => {
     const fs = [...file.files]; file.value = '';
-    if (fs.length) await importSplitwise(await Promise.all(fs.map(async (f) => ({ name: f.name, text: await f.text() }))));
+    if (fs.length) await working(async () => importSplitwise(await Promise.all(fs.map(async (f) => ({ name: f.name, text: await f.text() })))));
   });
   const names = [...new Set(sw.groups.flatMap((g) => g.members))].sort((a, b) => a.localeCompare(b));
   const me = h('select', { class: 'select', onchange: async () => { sw.me = me.value; await db.setMeta('splitwise', sw); render(); } },
@@ -1535,7 +1548,7 @@ function tripDialog(g, source) {
   openDialog(source ? 'Viaggio' : 'Nuovo viaggio', h('div', { class: 'form' }, h('label', {}, 'Nome', name),
     ...(whole ? [] : [h('label', {}, 'Dal', from), h('label', {}, 'Al', to)]),
     h('label', {}, 'Album di Google Foto', album),
-    note('In Google Foto apri l\'album, Condividi, “Crea link”, e incollalo qui. Chi ha il link può vedere l\'album: nell\'app resta solo sul tuo dispositivo e nel backup.', 'Dove trovo il link'),
+    note('In Google Foto apri l\'album, Condividi, “Crea link”, e incollalo qui. Chi ha il link può vedere l\'album: nell\'app resta sui tuoi dispositivi e nel tuo Drive.', 'Dove trovo il link'),
     whole ? null : h('details', {}, h('summary', {}, 'Spese del viaggio'), h('p', { class: 'muted small' }, 'Spunta anche voli e alloggi prenotati nei mesi prima.'), box)), async () => {
     const link = album.value.trim() ? albumUrl(album.value) : '';
     if (!name.value.trim()) { toast('Scrivi un nome.'); return false; }
@@ -1609,11 +1622,141 @@ async function syncSplitwise(cfg, fid, tokenValue, rename) {
   return files.length + renamed;
 }
 
+// ---------- Stessi dati su tutti i dispositivi ----------
+// La logica dell'unione è in sync.js; qui: quando sincronizzare, e cosa mostrare.
+const clientId = () => state.meta.drive.clientId || CLIENT_ID;
+const SHARED = new Set(['tx', 'rules', 'phases', ...META_KEYS]);
+let quiet = false, changes = 0, pushTimer, queue = Promise.resolve();
+
+// Durante un import, una finestra aperta o mentre scrivi, i dati sotto non devono cambiare.
+async function working(fn) { state.busy = (state.busy || 0) + 1; try { return await fn(); } finally { state.busy--; } }
+const occupied = () => state.busy > 0 || $('#dialog').open || !!document.activeElement?.matches('#main input:not([type=checkbox]), #main textarea, #main select');
+
+// Le altre schede aperte dello stesso browser tengono i dati in memoria: quando cambiano, li rileggono.
+const tabs = 'BroadcastChannel' in window ? new BroadcastChannel('finanze') : null;
+let staleTimer;
+function otherTabChanged() {
+  clearTimeout(staleTimer);
+  staleTimer = setTimeout(async () => { if (occupied()) { otherTabChanged(); return; } await reload(); redraw(); }, 400);
+}
+
+function dataChanged(key) {
+  if (!SHARED.has(key)) return;
+  tabs?.postMessage(key);
+  if (quiet) return;
+  changes++;
+  if (!state.meta.sync?.account) return;
+  if (!state.meta.sync.dirty) { state.meta.sync.dirty = true; db.setMeta('syncInfo', state.meta.sync); }
+  pushSoon();
+}
+const pushSoon = (ms = 2500) => { clearTimeout(pushTimer); pushTimer = setTimeout(() => syncState().catch(() => {}), ms); }; // se non riesce, resta "da sincronizzare"
+
+// Rilegge l'archivio tenendo gli stessi oggetti: le schermate aperte continuano a lavorare su quelli giusti.
+async function reload() {
+  const old = new Map(state.txs.map((t) => [t.id, t])), { drive: cfg, splitwise: sw } = state.meta;
+  const into = (a, b) => { for (const k of Object.keys(a)) if (!(k in b)) delete a[k]; return Object.assign(a, b); };
+  await load();
+  state.txs = state.txs.map((t) => (old.has(t.id) ? into(old.get(t.id), t) : t));
+  state.meta.drive = into(cfg, state.meta.drive); state.meta.splitwise = into(sw, state.meta.splitwise);
+}
+// Ridisegna senza perdere il resoconto dell'ultimo import.
+function redraw() {
+  const kept = [...($('#import-report')?.childNodes || [])], y = window.scrollY;
+  render();
+  if (kept.length) $('#import-report')?.replaceChildren(...kept);
+  window.scrollTo(0, y);
+}
+function showSyncStatus() { renderMenus(); const el = $('#sync-text'); if (el) el.textContent = lastSyncText() || 'Dati e documenti su Google Drive'; }
+
+// Una alla volta. ask = può aprire la finestra di Google (solo dopo un tocco); altrimenti parte solo se il permesso è ancora valido.
+function syncState({ ask = false } = {}) {
+  const run = queue.then(() => (navigator.locks ? navigator.locks.request('finanze-sync', () => syncOnce(ask)) : syncOnce(ask)));
+  queue = run.catch(() => {});
+  return run;
+}
+
+async function syncOnce(ask) {
+  if (!clientId() || (!ask && !state.meta.sync.account)) return false;
+  const tokenValue = ask ? await driveAccess(state.meta.drive.sort !== false) : await drive.currentToken(clientId());
+  if (!tokenValue) return false;
+  const who = await drive.account(tokenValue), info = state.meta.sync;
+  if (info.account && info.account !== who.id) {
+    state.meta.drive.account = info.email;
+    await db.setMeta('drive', state.meta.drive); await drive.forgetToken();
+    throw new Error(`questo dispositivo ha i dati di ${info.email}. Per usare ${who.email} cancella prima i dati da questo dispositivo.`);
+  }
+  for (let i = 0; i < 5; i++) {
+    const seen = changes, docs = await drive.readState(tokenValue);
+    if (docs.some((d) => d.doc.version > STATE_VERSION)) throw new Error('i dati sono stati salvati da una versione più nuova dell\'app: ricarica la pagina per aggiornarla.');
+    if (!ask && occupied()) { pushSoon(5000); return false; }
+    const remote = docs[0]?.doc || null;
+    let data, toLocal, toDrive;
+    await db.atomic([...META_KEYS, 'syncBase', 'beforeSync'], (snap) => {
+      const local = pack(snap);
+      data = remote ? merge(trustedBase(snap.meta.syncBase, remote), local, remote.data) : local;
+      for (const d of docs.slice(1)) data = merge(null, data, d.doc.data);
+      toLocal = canon(data) !== canon(local);
+      toDrive = !remote || docs.length > 1 || canon(data) !== canon(remote.data);
+      const next = toLocal ? unpack(data, snap) : { meta: {} };
+      if (!toDrive) next.meta.syncBase = { rev: remote.rev, data };
+      // Prima volta: una copia di com'era questo dispositivo.
+      if (!snap.meta.syncBase && !snap.meta.beforeSync && snap.tx.length && remote) next.meta.beforeSync = backupOf(snap);
+      return next;
+    });
+    if (toLocal) {
+      quiet = true;
+      try { await reload(); await recategorizeAll(); tabs?.postMessage('tx'); } finally { quiet = false; }
+      redraw();
+    }
+    if (toDrive) {
+      const doc = wrap(data, docs.map((d) => d.doc), uid().slice(0, 12), new Date().toISOString());
+      if (!await drive.writeState(docs, doc, tokenValue)) continue; // un altro dispositivo ha appena salvato: si riparte dai suoi dati
+      await db.setMeta('syncBase', { rev: doc.rev, data });
+    }
+    state.meta.sync = { account: who.id, email: who.email, at: new Date().toISOString(), dirty: changes !== seen };
+    await db.setMeta('syncInfo', state.meta.sync);
+    if (state.meta.sync.dirty) pushSoon();
+    showSyncStatus();
+    return true;
+  }
+  throw new Error('un altro dispositivo sta salvando: riprova tra poco.');
+}
+
+// Accesso con Google e dati allineati. Restituisce false se non è riuscito (il motivo è già sullo schermo).
+async function signIn() {
+  if (!clientId()) { toast('Manca l\'ID client di Google: incollalo in Avanzate.'); toSettings('drive'); return false; }
+  const before = state.txs.length;
+  toast('Sincronizzo con Google Drive…');
+  try { await syncState({ ask: true }); } catch (err) { toast(`Drive: ${err.message || err}`); return false; }
+  if (!before && state.txs.length) toast(`Bentornato! Ritrovati ${state.txs.length.toLocaleString('it-IT')} movimenti.`);
+  return true;
+}
+async function firstAccess() {
+  if (!await signIn()) return;
+  render();
+  if (!drive.folderIdFrom(state.meta.drive.folder)) folderSheet(); else if (!state.txs.length) await syncNow();
+}
+
+// Primo accesso di una persona nuova: la cartella dei documenti si crea da sola, o se ne indica una già pronta.
+function folderSheet() {
+  const own = h('input', { class: 'input', placeholder: 'https://drive.google.com/drive/folders/…' });
+  const use = async (folder) => { state.meta.drive.folder = folder; await db.setMeta('drive', state.meta.drive); closeDialog(); render(); await syncNow(); };
+  openSheet('Dove tengo i tuoi documenti?', h('div', { class: 'form' },
+    h('p', { class: 'muted small' }, 'Estratti conto, buste paga e gli altri PDF finiscono in una cartella del tuo Drive, divisi per tipo.'),
+    h('button', { class: 'btn primary', onclick: async (e) => {
+      e.target.disabled = true;
+      try { await use(await drive.ensureFolder('root', ['finanze'], await driveAccess(true))); } catch (err) { e.target.disabled = false; toast(`Drive: ${err.message || err}`); }
+    } }, 'Usa la cartella “finanze” nel mio Drive'),
+    h('p', { class: 'muted small' }, 'Se non c\'è, la creo.'),
+    h('details', {}, h('summary', {}, 'Ho già un\'altra cartella'), h('label', {}, 'Link della cartella', own),
+      h('button', { class: 'btn soft', onclick: async () => { if (!drive.folderIdFrom(own.value)) { toast('Il link della cartella non è valido.'); return; } await use(own.value.trim()); } }, 'Usa questa'))));
+}
+
 // Permesso di Google. Dopo la prima volta l'app ricorda quale account hai usato, così Google non lo chiede più.
 async function driveAccess(write) {
-  const cfg = state.meta.drive, tokenValue = await drive.authorize(cfg.clientId, { write, hint: cfg.account });
+  const cfg = state.meta.drive, tokenValue = await drive.authorize(clientId(), { write, hint: cfg.account });
   if (!cfg.account) {
-    try { cfg.account = await drive.accountEmail(tokenValue); await db.setMeta('drive', cfg); } catch { /* si riprova la prossima volta */ }
+    try { cfg.account = (await drive.account(tokenValue)).email; await db.setMeta('drive', cfg); } catch { /* si riprova la prossima volta */ }
   }
   return tokenValue;
 }
@@ -1621,7 +1764,7 @@ async function driveAccess(write) {
 async function syncDrive() {
   const cfg = state.meta.drive;
   const fid = drive.folderIdFrom(cfg.folder);
-  if (!cfg.clientId || !fid) { toast('Inserisci ID client e link della cartella.'); return; }
+  if (!fid) { toast('Inserisci il link della cartella.'); return; }
   toast('Cerco documenti nuovi su Drive…');
   try {
     let sorting = cfg.sort !== false;
@@ -1676,13 +1819,13 @@ function isinNames() {
 // Riquadro sotto il resoconto dell'import: dove finirebbe ogni PDF su Drive e il pulsante per salvarli.
 function uploadBox(uploads) {
   const cfg = state.meta.drive;
-  const ready = cfg.clientId && drive.folderIdFrom(cfg.folder);
+  const ready = clientId() && drive.folderIdFrom(cfg.folder);
   const onDrive = !!uploads[0].file; // file già su Drive da rinominare, non da caricare
   const list = h('ul', { class: 'small' });
   const btn = ready ? h('button', { class: 'btn primary', onclick: () => {
     const missing = uploads.find((u) => !u.skip && u.payslip && !validMonth(u.payslip.month));
     if (missing) { toast(`Indica il mese di ${missing.source}.`); checks.open = true; return; }
-    btn.disabled = true; uploadPending();
+    btn.disabled = true; working(uploadPending);
   } }) : null;
   const refresh = () => {
     const active = uploads.filter((u) => !u.skip);
@@ -2141,26 +2284,29 @@ async function importJson(file) {
   }
 }
 
-async function exportBackup() {
-  const data = {
-    app: APP_ID, version: 1, exportedAt: new Date().toISOString(),
-    transactions: state.txs, rules: state.rules, phases: state.phases,
-    meta: { historyCutoff: state.meta.historyCutoff, customCategories: customCategories(), portfolio: state.meta.portfolio, events: state.meta.events, issued: state.meta.issued, reminders: state.meta.reminders, payslips: state.meta.payslips, contracts: state.meta.contracts, splitwise: state.meta.splitwise, statements: state.meta.statements, ui: state.meta.ui },
-  };
-  const name = `finanze-backup-${new Date().toISOString().slice(0, 10)}.json`;
+const BACKUP_META = ['historyCutoff', 'customCategories', 'portfolio', 'events', 'issued', 'reminders', 'payslips', 'contracts', 'splitwise', 'statements', 'ui'];
+const backupOf = ({ tx, rules, phases, meta }) => ({ app: APP_ID, version: 1, exportedAt: new Date().toISOString(), transactions: tx, rules, phases, meta: Object.fromEntries(BACKUP_META.map((k) => [k, meta[k]])) });
+
+async function shareFile(data, name) {
   const file = new File([JSON.stringify(data)], name, { type: 'application/json' });
   let shared = false;
   try {
     if (navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file], title: name }); shared = true; }
-  } catch (e) { if (e.name === 'AbortError') return; }
+  } catch (e) { if (e.name === 'AbortError') return false; }
   if (!shared) {
     const a = h('a', { href: URL.createObjectURL(file), download: name });
     document.body.appendChild(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(a.href), 5000);
   }
+  return true;
+}
+
+async function exportBackup() {
+  const data = backupOf({ tx: state.txs, rules: state.rules, phases: state.phases, meta: { ...state.meta, customCategories: customCategories() } });
+  if (!await shareFile(data, `finanze-backup-${new Date().toISOString().slice(0, 10)}.json`)) return;
   state.meta.lastBackup = new Date().toISOString();
   await db.setMeta('lastBackup', state.meta.lastBackup);
-  toast('Backup pronto: salvalo su Drive.');
+  toast('Backup pronto.');
   render();
 }
 
@@ -2203,8 +2349,15 @@ async function init() {
   });
   $('#dialog').addEventListener('click', (e) => { if (e.target === e.currentTarget && e.currentTarget.querySelector('.sheet')) closeDialog(); });
   await load();
+  db.onChange(dataChanged);
+  if (tabs) tabs.onmessage = otherTabChanged;
   db.requestPersistence();
   render();
+  // Le modifiche degli altri dispositivi arrivano all'apertura e quando torni sull'app, finché il permesso di Google vale.
+  const pull = () => { if (document.visibilityState === 'visible') pushSoon(100); };
+  document.addEventListener('visibilitychange', pull);
+  window.addEventListener('online', pull);
+  pull();
   // Su Android la barra degli indirizzi e la tastiera cambiano solo l'altezza: si ridisegna solo se cambia la larghezza.
   let rt, lastW = window.innerWidth;
   window.addEventListener('resize', () => { if (window.innerWidth === lastW) return; lastW = window.innerWidth; clearTimeout(rt); rt = setTimeout(render, 200); });

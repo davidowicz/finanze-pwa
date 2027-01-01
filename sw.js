@@ -1,10 +1,10 @@
 // Service worker: tiene in cache i file dell'app così funziona anche offline.
 // I dati non passano di qui: stanno in IndexedDB.
-const VERSION = 'finanze-v25';
+const VERSION = 'finanze-v26';
 importScripts('./js/expected.js'); // globalThis.FinanzeExpected
 const FILES = [
   './', './index.html', './manifest.webmanifest', './css/app.css', './fonts/geist.woff2',
-  './js/app.js', './js/ui.js', './js/db.js', './js/intesa.js', './js/intesa-pdf.js', './js/drive.js', './js/categories.js', './js/stats.js', './js/charts.js', './js/portfolio.js', './js/docnames.js', './js/payslip.js', './js/sorting.js', './js/tax.js', './js/compare.js', './js/splitwise.js', './js/md5.js', './js/expected.js', './js/periodic.js',
+  './js/app.js', './js/ui.js', './js/db.js', './js/sync.js', './js/config.js', './js/intesa.js', './js/intesa-pdf.js', './js/drive.js', './js/categories.js', './js/stats.js', './js/charts.js', './js/portfolio.js', './js/docnames.js', './js/payslip.js', './js/sorting.js', './js/tax.js', './js/compare.js', './js/splitwise.js', './js/md5.js', './js/expected.js', './js/periodic.js',
   './vendor/xlsx.full.min.js', './vendor/pdfjs/pdf.min.mjs', './vendor/pdfjs/pdf.worker.min.mjs', './icons/icon.svg', './icons/icon-192.png', './icons/icon-512.png', './icons/icon-maskable-512.png',
 ];
 

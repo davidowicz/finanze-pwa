@@ -8,6 +8,8 @@ const GIS_SRC = 'https://accounts.google.com/gsi/client';
 // quando tocchi "Salva su Drive" o quando Sincronizza deve riordinare i file. Con drive.file non si può scrivere nelle cartelle create da te.
 const SCOPE = 'https://www.googleapis.com/auth/drive.readonly';
 const SCOPE_WRITE = 'https://www.googleapis.com/auth/drive';
+// Cartella nascosta dell'app nel Drive della persona: ci stanno i dati comuni ai suoi dispositivi, non i suoi documenti.
+const SCOPE_APP = 'https://www.googleapis.com/auth/drive.appdata';
 const API = 'https://www.googleapis.com/drive/v3';
 const UPLOAD = 'https://www.googleapis.com/upload/drive/v3';
 const FOLDER = 'application/vnd.google-apps.folder';
@@ -35,8 +37,14 @@ export function folderIdFrom(input) {
   return /^[A-Za-z0-9_-]{10,}$/.test(s) ? s : null;
 }
 
-let token = null; // { access_token, expiresAt, write, clientId }
-export const hasValidToken = (write = false) => !!token && Date.now() < token.expiresAt - 60000 && (!write || token.write);
+let token = null; // { access_token, expiresAt, write, app, clientId, account }
+export const hasValidToken = (write = false) => !!token && !!token.app && Date.now() < token.expiresAt - 60000 && (!write || token.write);
+
+// Il permesso ancora valido, senza aprire finestre; null se va richiesto.
+export async function currentToken(clientId) {
+  if (!token) token = await db.getMeta('driveToken', null);
+  return token?.clientId === clientId && hasValidToken() ? token.access_token : null;
+}
 
 export async function forgetToken() { token = null; await db.setMeta('driveToken', null); }
 
@@ -49,13 +57,14 @@ export async function authorize(clientId, { write = false, hint = '' } = {}) {
   return new Promise((resolve, reject) => {
     const client = window.google.accounts.oauth2.initTokenClient({
       client_id: clientId,
-      scope: write ? SCOPE_WRITE : SCOPE,
+      scope: `${write ? SCOPE_WRITE : SCOPE} ${SCOPE_APP}`,
       ...(hint ? { login_hint: hint } : {}),
       callback: (resp) => {
         if (resp.error) { reject(new Error(resp.error_description || resp.error)); return; }
         const granted = String(resp.scope || '').split(' ');
         if (write && !granted.includes(SCOPE_WRITE)) { reject(new Error('Serve il permesso di scrittura su Drive: riprova e spunta l\'accesso a Drive.')); return; }
-        token = { access_token: resp.access_token, expiresAt: Date.now() + (Number(resp.expires_in) || 3600) * 1000, write: granted.includes(SCOPE_WRITE), clientId };
+        if (!granted.includes(SCOPE_APP)) { reject(new Error('Serve anche il permesso sui dati dell\'app in Drive: riprova e spunta tutte le voci.')); return; }
+        token = { app: true, access_token: resp.access_token, expiresAt: Date.now() + (Number(resp.expires_in) || 3600) * 1000, write: granted.includes(SCOPE_WRITE), clientId };
         db.setMeta('driveToken', token).catch(() => {}).then(() => resolve(token.access_token));
       },
       error_callback: (err) => reject(new Error(err?.message || err?.type || 'Accesso Google annullato')),
@@ -72,11 +81,51 @@ async function api(path, accessToken, asBuffer = false, init = {}) {
     try { msg = (await res.json()).error?.message || msg; } catch { /* corpo non JSON */ }
     throw new Error(`Google Drive ha risposto: ${msg}`);
   }
+  if (asBuffer === null) return null; // risposta vuota
   return asBuffer ? new Uint8Array(await res.arrayBuffer()) : res.json();
 }
 
-// Email dell'account che ha dato il permesso.
-export const accountEmail = async (accessToken) => (await api('/about?fields=user(emailAddress)', accessToken)).user?.emailAddress || '';
+// Account che ha dato il permesso: { id, email }.
+export async function account(accessToken) {
+  if (token?.account && token.access_token === accessToken) return token.account;
+  const { user } = await api('/about?fields=user(emailAddress,permissionId)', accessToken);
+  const who = { id: user?.permissionId || '', email: user?.emailAddress || '' };
+  if (token?.access_token === accessToken) { token.account = who; await db.setMeta('driveToken', token); }
+  return who;
+}
+
+// ---------- Dati dell'app, compressi, nella cartella nascosta (appDataFolder) ----------
+const STATE_FILE = 'finanze-dati.json.gz';
+const pipe = (data, stream) => new Response(new Blob([data]).stream().pipeThrough(stream)).arrayBuffer();
+
+// Se due dispositivi hanno creato il file nello stesso momento ce n'è più di uno: il primo è quello buono, gli altri si uniscono.
+export async function readState(accessToken) {
+  const r = await api(`/files?spaces=appDataFolder&q=${encodeURIComponent(`name = '${STATE_FILE}'`)}&orderBy=createdTime&fields=files(id,version)`, accessToken);
+  const docs = [];
+  for (const f of r.files || []) {
+    const bytes = await api(`/files/${f.id}?alt=media`, accessToken, true);
+    try { docs.push({ ...f, doc: JSON.parse(new TextDecoder().decode(await pipe(bytes, new DecompressionStream('gzip')))) }); }
+    catch { throw new Error('il file con i dati dell\'app non si legge. Non ho cambiato niente.'); }
+  }
+  return docs;
+}
+
+// Salva i dati. Restituisce false, senza scrivere, se nel frattempo li ha salvati un altro dispositivo.
+export async function writeState(docs, doc, accessToken) {
+  const body = new Blob([await pipe(JSON.stringify(doc), new CompressionStream('gzip'))], { type: 'application/gzip' });
+  if (!docs.length) {
+    const form = new FormData();
+    form.append('metadata', new Blob([JSON.stringify({ name: STATE_FILE, parents: ['appDataFolder'] })], { type: 'application/json' }));
+    form.append('file', body);
+    await api(`${UPLOAD}/files?uploadType=multipart&fields=id`, accessToken, false, { method: 'POST', body: form });
+    return true;
+  }
+  const [main, ...extra] = docs;
+  if ((await api(`/files/${main.id}?fields=version`, accessToken)).version !== main.version) return false;
+  await api(`${UPLOAD}/files/${main.id}?uploadType=media&fields=id`, accessToken, false, { method: 'PATCH', headers: { 'Content-Type': 'application/gzip' }, body });
+  for (const f of extra) await api(`/files/${f.id}`, accessToken, null, { method: 'DELETE' });
+  return true;
+}
 
 // PDF della cartella e delle sue sottocartelle (fino a 3 livelli: es. finanze/estratti conto, finanze/investimenti/rendiconti titoli).
 // Ogni file porta con sé la cartella in cui sta: parentId e path, relativo alla cartella principale.
