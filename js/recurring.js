@@ -22,7 +22,7 @@ const near = (a, b, share) => Math.abs(a - b) <= Math.max(0.05, Math.abs(b) * sh
 
 // ---------- Chi c'è dall'altra parte ----------
 // Un addebito diretto ha un numero di mandato, che non cambia mai; un fondo ha la sua sigla; per il resto vale il nome.
-function who(t) {
+export function who(t) {
   const text = normText(`${t.op} ${t.details}`), mandate = text.match(/ MANDATO:?\s+([A-Z0-9]{6,})/);
   if (mandate) return `M ${mandate[1]}`;
   if (categoryKind(t.category, t.amount) === 'investimento') return planKey(t);
@@ -91,7 +91,7 @@ function rhythm(items) {
 }
 
 const isStable = (items) => { const a = items.map((t) => t.amount), m = median(a); return a.filter((v) => near(v, m, 0.05)).length / a.length >= 0.6; };
-function regular(items) {
+export function regular(items) {
   if (items.length < 2) return null;
   const r = rhythm(items);
   if (!r || r.score < MIN_SCORE) return null;
@@ -104,7 +104,7 @@ function regular(items) {
 }
 
 // Una serie interrotta a lungo e poi ripresa (una palestra, un vecchio contratto) vale da quando è ripresa.
-function lastStretch(items) {
+export function lastStretch(items) {
   const gaps = items.slice(1).map((t, i) => days(items[i].date, t.date)), usual = median(gaps.filter((g) => g > 5));
   for (let i = gaps.length - 1; i >= 0; i--) if (usual && gaps[i] > Math.max(usual * 3, 45)) return items.slice(i + 1);
   return items;
@@ -136,12 +136,19 @@ function priceChange(r) {
 /**
  * @param txs    movimenti del conto (non le quote di Splitwise: qui contano i soldi che si muovono davvero)
  * @param ends   { [conto]: ultimo giorno coperto dai dati }
- * @param choices { [id]: 'no' | 'si' }: quello che la persona ha corretto ("non è ricorrente", "conta ancora")
+ * @param choices { [id]: 'no' | 'si' | 'altro' }: quello che la persona ha corretto ("non è ricorrente", "conta ancora", "la paga un'altra persona")
+ * @param turns  spese pagate a turno con un'altra persona (turnSeries in couple.js): part è la quota che pesa sul mio conto
  * @returns [{ id, kind, unit, n, items, stable, amount, perYear, last, active, change }]
  */
-export function recurring(txs, ends, choices = {}) {
-  const out = [];
-  for (const g of groups(txs)) {
+export function recurring(txs, ends, choices = {}, turns = []) {
+  const out = [], shared = new Set(turns.flatMap((r) => r.items.map((t) => t.id)));
+  for (const r of turns) {
+    const mine = r.items.filter((t) => !t.theirs), t = r.items.at(-1), change = priceChange(r), amount = round(r.stable ? t.amount : median(r.items.slice(-6).map((x) => x.amount)));
+    const next = step(t.date, r, 1), seen = addDays(next, slack(r)) >= r.end;
+    out.push({ id: r.id, account: mine.length ? accountKey(mine.at(-1)) : null, kind: 'spesa', category: t.category, unit: r.unit, n: r.n, items: r.items, stable: r.stable, part: r.part,
+      amount, perYear: round(amount * 365.25 / length(r)), last: t, next, seen, active: seen || choices[r.id] === 'si', change });
+  }
+  for (const g of groups(txs.filter((t) => !shared.has(t.id)))) {
     const items = lastStretch(g.items), whole = regular(items);
     const found = whole ? [{ ...whole, id: g.id }] : byAmount(items).map((x) => { const r = regular(x); return r && { ...r, id: `${g.id}|${x[0].date}` }; }).filter(Boolean);
     for (let r of found) {
@@ -153,7 +160,7 @@ export function recurring(txs, ends, choices = {}) {
       const amount = r.stable && near(t.amount, median(all.slice(-3).map((x) => x.amount)), 0.05) ? t.amount : median(all.slice(change ? -1 : -6).map((x) => x.amount));
       const next = step(t.date, r, 1), seen = addDays(next, slack(r)) >= (ends[accountKey(t)] || t.date);
       out.push({ id: r.id, account: accountKey(t), kind: categoryKind(t.category, t.amount), category: t.category, unit: r.unit, n: r.n, items: all, stable: r.stable,
-        amount: round(amount), perYear: round(amount * 365.25 / length(r)), last: t, next, seen, active: seen || choices[r.id] === 'si', change });
+        amount: round(amount), perYear: round(amount * 365.25 / length(r)), last: t, next, seen, active: choices[r.id] !== 'altro' && (seen || choices[r.id] === 'si'), other: choices[r.id] === 'altro', change });
     }
   }
   return out.sort((a, b) => a.perYear - b.perYear);
@@ -254,14 +261,16 @@ export function forecast({ txs, series, balances, slips = [], today, until = hor
     out.start += b.balance;
     if (!usual) { out.short = true; continue; }
     const events = [];
-    for (const s of own.filter((x) => x.active)) {
+    for (const s of own.filter((x) => x.active && x.part !== 0)) {
       const dates = nextDates(s, b.date, until), slip = fromPayslips(s, slips, dates);
-      for (const d of dates) events.push({ date: d, amount: slip.at[d] ?? s.amount, sure: d in slip.at, series: s });
+      for (const d of dates) events.push({ date: d, amount: slip.at[d] ?? s.amount * (s.part ?? 1), sure: d in slip.at, series: s });
       for (const e of slip.extra) events.push({ ...e, sure: true, series: s });
     }
     for (const e of events) out[{ entrata: 'income', investimento: 'invested' }[e.series.kind] || 'fixed'] += e.amount;
     out.events.push(...events);
     out.other -= usual.mid;
+    // Una spesa pagata a turno può toccare tutta a me o per niente.
+    for (const e of events) if (e.series.part > 0 && e.series.part < 1) { usual.high += Math.abs(e.series.amount) * (1 - e.series.part); usual.low -= Math.abs(e.series.amount) * e.series.part; }
     spread = [spread[0] + usual.high - usual.mid, spread[1] + usual.mid - usual.low];
     // Saldo in una data: quello vero finché ci sono i dati, poi la stima.
     paths.push({ since: b.since, at: (d) => (d <= b.date ? b.balance - mine.filter((t) => t.date > d && t.date <= b.date).reduce((a, t) => a + t.amount, 0)

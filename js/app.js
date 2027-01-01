@@ -8,6 +8,7 @@ import { payslipPeriod, payslipTarget, isArchivedPayslip, periodFromName, paysli
 import { MANAGED, stamp, maybeMisplaced, sortPlan } from './sorting.js';
 import { compareJobs, REGIMES, LOCAL_TAX } from './compare.js';
 import { sameGroup, driveName, isSplitwiseCsv, parseSplitwise, addGroup, mergeGroups, guessMe, reconcile, houseAndTrips, tripDates, span, proposeTrips, tripCandidates, albumUrl, longDate, upgradeGroups } from './splitwise.js';
+import { allPlaces, coupleView, isPartner, nextDoc, suggestions, turnSeries, COUPLE_VERSION } from './couple.js';
 import { md5 } from './md5.js';
 import { readDates, dateKey, hasDates, DATES_READER } from './periodic.js';
 import './banks.js'; // definisce globalThis.FinanzeBanks (anche questo condiviso)
@@ -21,7 +22,7 @@ const dueDocs = () => expectedDocs().filter((d) => prefOf(d.series).on !== false
 const proposals = () => [...new Set(expectedDocs().map((d) => d.series))].filter((s) => prefOf(s).on === undefined);
 import { CATEGORIES, UNCATEGORIZED, DEFAULT_RULES, INVEST_CATEGORIES, KIND_LABELS, categorize, categoryKind, matchesRule, addCustomCategories, removeCustomCategory, customCategories } from './categories.js';
 import * as drive from './drive.js';
-import { CLIENT_ID, APP_VERSION } from './config.js';
+import { CLIENT_ID, APP_VERSION, PROJECT_NUMBER, PICKER_KEY } from './config.js';
 import { META_KEYS, STATE_VERSION, pack, unpack, merge, trustedBase, wrap, canon } from './sync.js';
 import { summarize, monthlySeries, phaseStats, dataBounds, GROUPS, monthKey, monthRange, investStats, investCandidates, planName, salaryStats, completeUntil, inPeriod, effDate } from './stats.js';
 import { recurring, knownBalances, forecast, forecastKey, freeze, replay, review, pastLine } from './recurring.js';
@@ -76,6 +77,8 @@ async function load() {
     reminders: await db.getMeta('reminders', {}),
     splitwise: await db.getMeta('splitwise', { me: '', count: true, groups: [] }),
     ui: await db.getMeta('ui', {}), // sezioni: ordine e quali sono spente
+    couple: await db.getMeta('couple', {}), // spese in coppia, parte privata: vedi couple.js
+    coupleDoc: await db.getMeta('coupleDoc', null), // ultima copia del file in comune, solo su questo dispositivo
     sync: await db.getMeta('syncInfo', {}), // { account, email, at, dirty }: vale solo per questo dispositivo
     beforeSync: (await db.getMeta('beforeSync', null))?.exportedAt || null,
   };
@@ -166,9 +169,13 @@ function phaseBands() {
 // Riconciliazione con i movimenti del conto. state.stat sono i movimenti usati nei totali: con la tua quota
 // delle spese divise e senza i pareggi. I movimenti salvati non cambiano.
 function refreshSplit() {
-  const sw = state.meta.splitwise;
-  state.split = sw.me && sw.groups.length ? reconcile(state.txs, sw.groups, sw.me) : null;
-  state.stat = state.split && sw.count !== false ? state.split.txs : state.txs;
+  const sw = state.meta.splitwise, groups = sw.me ? sw.groups : [];
+  state.split = groups.length ? reconcile(state.txs, groups, sw.me) : null;
+  state.pair = hasCouple() ? coupleView({ book: state.meta.couple, doc: state.meta.coupleDoc, txs: state.txs, groups, me: sw.me, rec: state.split, nameOf: txName }) : null;
+  const shared = state.pair?.groups || [];
+  state.taken = new Set(state.split?.links.keys() || []); // già divisi su Splitwise
+  if (shared.length) state.split = reconcile(state.txs, [...groups, ...shared], sw.me);
+  state.stat = !state.split ? state.txs : sw.count !== false || !groups.length ? state.split.txs : shared.length ? reconcile(state.txs, shared, '').txs : state.txs;
 }
 const splitData = () => state.split || { txs: state.txs, items: [], links: new Map() };
 
@@ -188,7 +195,8 @@ const repeats = () => memo('repeats', () => {
   const ends = {};
   for (const t of state.txs) { const k = accountKey(t); if (!ends[k] || t.date > ends[k]) ends[k] = t.date; }
   for (const [k, b] of Object.entries(balances())) if (!ends[k] || b.date > ends[k]) ends[k] = b.date;
-  return recurring(state.txs, ends, state.meta.ui.recurring);
+  const choices = state.meta.ui.recurring;
+  return recurring(state.txs, ends, choices, state.pair ? turnSeries(state.pair, state.txs, ends, choices) : []);
 });
 const outlook = () => memo('outlook', () => forecast({ txs: state.txs, series: repeats(), balances: balances(), slips: payslipsIn(), today: new Date().toISOString().slice(0, 10) }));
 // Previsioni salvate più, per i trimestri di prima, quelle rifatte con i dati di allora (una salvata vale di più).
@@ -231,6 +239,9 @@ const SECTIONS = [
   { id: 'ricorrenti', name: 'Ricorrenti', about: 'Abbonamenti e spese fisse, e quanto ti resta a fine mese', draw: renderRecurring, period: false,
     brief: () => { const f = outlook(), fixed = fixedCosts(), n = plural(fixed.length, 'uscita fissa', 'uscite fisse');
       return f && !f.short ? { value: `≈ ${euro(tens(f.end))}`, sub: `previsti il ${shortDay(f.until)}`, line: `Circa ${euro(tens(f.end))} il ${shortDay(f.until)}` } : { value: euro(-perMonth(fixed)), sub: 'fissi al mese', line: cap(n) }; } },
+  // Estensione facoltativa: compare da sola quando c'è uno spazio di coppia, altrimenti si aggiunge da Sezioni.
+  { id: 'coppia', name: 'Coppia', about: 'Le case e i viaggi che dividi con un\'altra persona, e chi deve quanto', draw: renderCouple, period: false, optional: () => hasCouple(),
+    brief: () => { if (!state.pair) return { value: '–', sub: 'da impostare', line: 'Aggiungi la persona con cui dividi le spese' }; const v = Math.abs(state.pair.balance); return { value: euro(v), sub: balanceText(), line: v < 0.5 ? 'Siete in pari' : `${balanceText(true)} ${euro(v)}` }; } },
 ];
 const sectionById = (id) => SECTIONS.find((s) => s.id === id);
 // Ordine e sezioni spente stanno in meta.ui; una sezione nuova, che lì non c'è, va in fondo accesa.
@@ -239,14 +250,14 @@ function sectionOrder() {
   const pos = (s) => { const i = order.indexOf(s.id); return i < 0 ? order.length + SECTIONS.indexOf(s) : i; };
   return SECTIONS.slice().sort((a, b) => pos(a) - pos(b));
 }
-const isOn = (s) => !(state.meta.ui.off || []).includes(s.id);
+const isOn = (s) => !(state.meta.ui.off || []).includes(s.id) && (!s.optional || s.optional() || (state.meta.ui.on || []).includes(s.id));
 const activeSections = () => sectionOrder().filter(isOn);
 async function saveUi(change) {
   state.meta.ui = { ...state.meta.ui, ...change, updatedAt: new Date().toISOString() };
   await db.setMeta('ui', state.meta.ui);
   render();
 }
-const setSection = (s, on) => saveUi({ off: on ? (state.meta.ui.off || []).filter((x) => x !== s.id) : [...(state.meta.ui.off || []), s.id] });
+const setSection = (s, on) => saveUi({ ...(s.optional ? { on: [...(state.meta.ui.on || []).filter((x) => x !== s.id), ...(on ? [s.id] : [])] } : {}), off: on ? (state.meta.ui.off || []).filter((x) => x !== s.id) : [...(state.meta.ui.off || []), s.id] });
 function moveSection(s, step) {
   const ids = sectionOrder().map((x) => x.id), i = ids.indexOf(s.id), j = i + step;
   if (j < 0 || j >= ids.length) return;
@@ -363,7 +374,8 @@ function render() {
   document.title = section ? `${section.name}, Finanze` : state.view === 'home' ? 'Finanze' : `${CORE.find((c) => c.id === state.view)?.name || 'Impostazioni'}, Finanze`;
   if (section) {
     if (state.arg && section.id === 'viaggi') renderTrip(main);
-    else { main.append(header(section.name, { back: 'sezioni', period: section.period !== false })); if (state.txs.length || section.id === 'viaggi') section.draw(main); else emptyState(main); }
+    else if (state.arg && section.id === 'coppia') renderPlace(main);
+    else { main.append(header(section.name, { back: 'sezioni', period: section.period !== false })); if (state.txs.length || ['viaggi', 'coppia'].includes(section.id)) section.draw(main); else emptyState(main); }
   } else VIEWS[state.view](main);
   // I grafici si disegnano quando i riquadri hanno una larghezza.
   const after = state.after; state.after = null;
@@ -519,6 +531,9 @@ function todoList() {
   for (const d of dueDocs()) out.push(notice(d.status === 'prossimo' ? `${d.label} in arrivo, presunto ${fmtDate(d.expectedOn)}` : `${d.label} al ${fmtDate(d.periodEnd)} da caricare`, () => go('documenti')));
   const offer = proposals().length;
   if (offer) out.push(notice(offer === 1 ? 'Vuoi un avviso quando esce un documento?' : `Vuoi un avviso quando escono ${offer} documenti?`, () => { go('documenti'); document.getElementById('next-docs')?.scrollIntoView(); }));
+  const ask = pairAsks().reduce((a, x) => a + x.list.filter((y) => y.on).length, 0);
+  if (ask) out.push(notice(`${plural(ask, 'voce', 'voci')} da dividere con ${partner()}?`, () => go('coppia')));
+  if (state.invite) out.push(notice('Hai un invito per dividere le spese', () => go('coppia')));
   if (toCheck().length && isOn(sectionById('investimenti'))) out.push(notice(toCheck().length === 1 ? 'Un bonifico grande da controllare' : `${toCheck().length} bonifici grandi da controllare`, () => { go('investimenti'); document.getElementById('invest-check')?.scrollIntoView(); }));
   if (state.meta.splitwise.groups.length && !state.meta.splitwise.me) out.push(notice('Scegli chi sei su Splitwise', () => toSettings('splitwise')));
   if (!state.meta.sync.account) out.push(notice('Salva i dati su Google Drive per ritrovarli ovunque', syncNow));
@@ -538,11 +553,12 @@ const isTx = (t) => state.txs.find((x) => x.id === t.id) || t; // la versione ne
 const lookOf = (t) => categoryLook(t.category, categoryKind(t.category, t.amount));
 const shortDay = (d) => { const s = longDate(d).split(' '); return `${s[0]} ${s[1].slice(0, 3)}`; };
 function openTx(t) {
-  if (t.virtual) { toast('Rettifica calcolata da Splitwise: porta la spesa alla tua quota.'); return; }
+  if (t.virtual) { toast(`Rettifica ${t.shared ? `delle spese con ${partner()}` : 'calcolata da Splitwise'}: porta la spesa alla tua quota.`); return; }
   if (isWide() && state.view === 'movimenti') { state.selected = t.id; render(); } else txDialog(isTx(t));
 }
 function txExtra(t) {
   const l = state.split?.links.get(t.id);
+  if (t.shared || l?.group.shared) return t.virtual ? `quota, ${t.details}` : l.role === 'pareggio' ? `pareggio con ${partner()}` : `divisa con ${partner()}`;
   return t.virtual ? `quota Splitwise, ${t.details}` : l ? (l.role === 'pareggio' ? 'pareggio Splitwise' : 'divisa su Splitwise') : '';
 }
 function txRow(t, { withDate = false } = {}) {
@@ -919,10 +935,11 @@ function phaseTables() {
 
 // ---------- Ricorrenti e saldo previsto ----------
 const tens = (v) => Math.round(v / 10) * 10; // una stima al centesimo sembrerebbe un saldo vero
-const perMonth = (list) => list.reduce((a, s) => a + s.perYear, 0) / 12;
-const fixedCosts = () => repeats().filter((s) => s.active && s.kind === 'spesa');
+const perMonth = (list) => list.reduce((a, s) => a + s.perYear * (s.part ?? 1), 0) / 12; // part: la quota che pago io di una spesa a turno
+const fixedCosts = () => repeats().filter((s) => s.active && s.kind === 'spesa' && s.part !== 0);
 const everyText = (s) => (s.unit === 'd' ? (s.n === 7 ? 'ogni settimana' : `ogni ${s.n} giorni`) : s.n === 1 ? 'ogni mese' : s.n === 12 ? 'ogni anno' : s.n % 12 ? `ogni ${s.n} mesi` : `ogni ${s.n / 12} anni`);
-const repeatName = (s) => (s.kind === 'investimento' && planName(s.last) ? planName(s.last) : txName(s.last));
+const turnText = (s) => (s.part == null ? '' : s.part === 0 ? `la paga ${partner()}` : s.part === 1 ? 'ora la paghi tu' : `a turno con ${partner()}`);
+const repeatName = (s) => (s.last.theirs ? s.last.op : s.kind === 'investimento' && planName(s.last) ? planName(s.last) : txName(s.last));
 // La scelta sta in meta.ui come le altre preferenze: passa da un dispositivo all'altro e vale finché la serie esiste.
 const setRepeat = (s, value) => { closeDialog(); const { [s.id]: _, ...rest } = state.meta.ui.recurring || {}; saveUi({ recurring: value ? { ...rest, [s.id]: value } : rest }); };
 
@@ -931,14 +948,17 @@ function repeatSheet(s) {
   openSheet(repeatName(s), h('div', { class: 'form' },
     h('div', { class: 'fields-in' }, field('Importo', `${s.stable ? '' : 'circa '}${euro(Math.abs(s.amount), 2)}`), field('Quando', everyText(s)), field('In un anno', `circa ${euro(Math.abs(s.perYear))}`),
       field(s.active ? 'Prossima volta' : 'Attesa e non vista', s.active && s.next <= new Date().toISOString().slice(0, 10) ? 'dopo l\'ultimo documento' : fmtDate(s.next))),
+    s.part != null ? h('p', { class: 'muted small' }, `${cap(turnText(s))}. ${s.part === 0 ? 'Non conta nel saldo previsto del tuo conto.' : s.part === 1 ? 'Nel saldo previsto conta per intero.' : `Nel saldo previsto conta per il ${pct(s.part)}, come nelle ultime volte.`}`) : null,
     c ? h('p', { class: 'callout' }, `Da ${euro(c.from, 2)} a ${euro(c.to, 2)}, primo addebito nuovo ${longDate(c.date)}.`) : null,
     h('h3', { class: 'subhead' }, s.items.length > 12 ? `Ultimi 12 di ${s.items.length}` : 'Tutti i movimenti'),
-    h('div', { class: 'fields-in' }, ...s.items.slice(-12).reverse().map((t) => field(fmtDate(t.date), euro(t.amount, 2)))),
+    h('div', { class: 'fields-in' }, ...s.items.slice(-12).reverse().map((t) => field(`${fmtDate(t.date)}${s.part == null ? '' : t.theirs ? `, ${partner()}` : ', tu'}`, euro(t.amount, 2)))),
+    !s.active && !s.other ? h('p', { class: 'muted small' }, 'Si è fermata: la paghi ancora, o adesso la paga qualcun altro?') : null,
     h('div', { class: 'btn-row' },
-      !s.active ? h('button', { class: 'btn primary', type: 'button', onclick: () => setRepeat(s, 'si') }, 'Conta ancora') : choice === 'si' ? h('button', { class: 'btn soft', type: 'button', onclick: () => setRepeat(s) }, 'Non contarla più') : null,
+      !s.active && !s.other && s.part == null ? h('button', { class: 'btn primary', type: 'button', onclick: () => { setRepeat(s, 'altro'); toast('Fatto: non conta nel saldo previsto.'); } }, `La paga ${partner('un\'altra persona')}`) : null,
+      !s.active ? h('button', { class: `btn ${s.part == null && !s.other ? 'soft' : 'primary'}`, type: 'button', onclick: () => setRepeat(s, 'si') }, 'Conta ancora') : choice === 'si' ? h('button', { class: 'btn soft', type: 'button', onclick: () => setRepeat(s) }, 'Non contarla più') : null,
       h('button', { class: 'btn soft', type: 'button', onclick: () => { setRepeat(s, 'no'); toast('Tolta dalle ricorrenti.'); } }, 'Non è ricorrente'))));
 }
-const repeatRow = (s, sub) => row({ look: lookOf(s.last), name: repeatName(s), sub: sub || cap(everyText(s)), value: `${s.stable ? '' : '≈ '}${euro(Math.abs(s.amount), 2)}`, valueClass: s.amount > 0 ? 'good' : '', onclick: () => repeatSheet(s) });
+const repeatRow = (s, sub) => row({ look: lookOf(s.last), name: repeatName(s), sub: sub || [cap(everyText(s)), turnText(s)].filter(Boolean).join(' · '), value: `${s.stable ? '' : '≈ '}${euro(Math.abs(s.amount), 2)}`, valueClass: s.amount > 0 ? 'good' : '', onclick: () => repeatSheet(s) });
 
 function renderRecurring(main) {
   const f = outlook(), all = repeats(), fixed = fixedCosts(), hidden = Object.values(state.meta.ui.recurring || {}).filter((v) => v === 'no').length;
@@ -960,8 +980,10 @@ function renderRecurring(main) {
     note('Una spesa entra qui quando i suoi movimenti tornano a distanze regolari. Toccala per vedere i pagamenti o per toglierla.'));
   const inflow = all.filter((s) => s.active && s.kind === 'entrata'), plans = all.filter((s) => s.active && s.kind === 'investimento');
   // Una serie appena interrotta può essere una disdetta, oppure un pagamento passato altrove: lo sa solo la persona.
-  const gone = all.filter((s) => !s.active && s.kind !== 'escluso' && yearAgo && s.last.date > yearAgo);
-  const more = [inflow.length ? card('', title('Entrate regolari'), list(inflow)) : null, plans.length ? card('', title('Investimenti regolari'), list(plans)) : null].filter(Boolean);
+  const gone = all.filter((s) => !s.active && !s.other && s.kind !== 'escluso' && yearAgo && s.last.date > yearAgo);
+  const away = all.filter((s) => s.other || (s.active && s.part === 0));
+  const more = [away.length ? card('', title(`Le paga ${partner('un\'altra persona')}`), h('p', { class: 'muted small' }, 'Non contano nel saldo previsto del tuo conto.'), h('div', { class: 'rows' }, ...away.map((s) => repeatRow(s, s.other ? `Ultima tua ${longDate(s.last.date)}` : ''))),
+    state.pair ? null : notice('Aggiungi la persona con cui dividi la casa', () => go('coppia'))) : null, inflow.length ? card('', title('Entrate regolari'), list(inflow)) : null, plans.length ? card('', title('Investimenti regolari'), list(plans)) : null].filter(Boolean);
   const ended = gone.length ? card('', title('Non si vedono più'), h('p', { class: 'muted small' }, 'Erano regolari e poi si sono fermate. Non contano nella previsione: se una continua, toccala.'), h('div', { class: 'rows' }, ...gone.map((s) => repeatRow(s, `Ultima volta ${longDate(s.last.date)}`)))) : null;
   const side = ended || more.length ? h('div', { class: 'stack' }, ...(ended ? [ended] : more)) : null;
   main.append(side ? cols('c11', h('div', { class: 'stack' }, left, ...(ended ? more : [])), side) : left);
@@ -1017,12 +1039,13 @@ function renderHouse(main) {
     was != null ? field(`Al mese ${inThePeriod(before)}`, euro(was)) : null, was != null && house.months ? field('Differenza', `${signed(perMonth - was)} al mese`) : null,
     house.months ? field('Mesi con spese di casa', String(house.months)) : null),
   card('main-chart', title(barsTitle(rows)), rows.length ? monthBars(rows, [{ name: 'Casa', color: 'var(--k-casa)' }], { label: 'Spese di casa, mese per mese', height: isWide() ? 240 : 150 }) : h('p', { class: 'muted' }, 'Nessuna spesa di casa nel periodo.'))));
+  main.append(...placeLinks('casa'));
   if (!all.length && !house.food) { if (!state.split) main.append(splitwiseHint()); return; }
   const lines = house.lines.filter((l) => l.entries.length && Math.abs(l.total) > 0.5), top = Math.max(...lines.map((l) => l.total), 1);
   main.append(cols('c11', card('', title('Dove vanno'), h('div', { class: 'opens' }, ...lines.map((l) => houseRow(l, top)), Math.abs(house.food) > 0.5 ? foodRow(house) : null)),
-    card('', title('Ultime spese'), h('div', { class: 'rows' }, ...all.slice(0, 6).map((e) => row({ name: e.desc, sub: `${shortDay(e.date)} · ${e.from || 'dal conto'}`, value: euro(e.value, 2) }))),
+    card('', title('Ultime spese'), h('div', { class: 'rows' }, ...all.slice(0, 6).map((e) => row({ name: e.desc, sub: `${shortDay(e.date)} · ${e.from || 'dal conto'}${e.by ? `, ${payer(e.by)}` : ''}`, value: euro(e.value, 2) }))),
       house.homes.length > 1 ? h('details', {}, h('summary', {}, 'Divise per gruppo'), h('div', { class: 'fields-in' }, ...house.homes.map((x) => field(x.name || 'Solo dal conto', euro(x.value))))) : null,
-      source(state.split ? 'La tua quota delle spese divise su Splitwise, chiunque le abbia pagate, più quello che hai pagato solo tu dal conto.' : 'Per ora solo quello che è uscito dal conto.'))));
+      source(state.split ? 'La tua quota delle spese divise, chiunque le abbia pagate, più quello che hai pagato solo tu dal conto.' : 'Per ora solo quello che è uscito dal conto.'))));
   if (!state.split) main.append(splitwiseHint());
 }
 const splitwiseHint = () => notice('Dividi le spese su Splitwise? Collegalo per vedere solo la tua quota', () => toSettings('splitwise'));
@@ -1045,7 +1068,7 @@ function houseRow(l, total) {
   if (n > 1) box.append(h('p', { class: 'muted small' }, `${cap(monthName(first))} – ${monthName(last)}`));
   monthsIn(box, l.name, byMonthOf(entries));
   box.append(h('details', { class: 'entries' }, h('summary', {}, `Singole spese (${entries.length})`),
-    h('div', { class: 'rows' }, ...entries.map((e) => row({ name: e.desc, sub: `${fmtDate(e.date)} · ${e.from || 'dal conto'}`, value: euro(e.value, 2) })))));
+    h('div', { class: 'rows' }, ...entries.map((e) => row({ name: e.desc, sub: `${fmtDate(e.date)} · ${e.from || 'dal conto'}${e.by ? `, ${payer(e.by)}` : ''}`, value: euro(e.value, 2) })))));
   return box;
 }
 function foodRow(house) {
@@ -1069,14 +1092,14 @@ const photoSearch = (t) => `https://photos.google.com/search/${encodeURIComponen
 const TRIP_LOOK = { Alloggio: 'bed', Voli: 'viaggi', Trasporti: 'train', 'Auto e carburante': 'car', 'Ristoranti e bar': 'rest', 'Spesa alimentare': 'food', Attività: 'ticket', 'Acquisti e regali': 'gift', Altro: 'dots' };
 
 function renderTrips(main) {
-  const { trips } = homeAndTrips(), n = trips.list.length;
+  const { trips } = homeAndTrips(), n = trips.list.length, splitwise = state.meta.splitwise.groups.length > 0;
   main.append(h('div', { class: 'lead plain' }, big(euro(trips.total), `${n ? plural(n, 'viaggio', 'viaggi') : 'Nessun viaggio riconosciuto'} ${inThePeriod()}${state.split ? ', la tua quota' : ', dal conto'}`, 'answer')));
   if (n) main.append(h('div', { class: 'trips' }, ...trips.list.map((t) => h('button', { class: 'trip-card', onclick: () => go(routeOf('viaggi', t.id)) }, h('span', { class: 'trip-img' }, scene(t.name, t.id)),
     h('span', { class: 'trip-text' }, h('span', { class: 'row-main' }, h('span', { class: 'trip-name' }, t.name), h('span', { class: 'row-sub' }, tripWhen(t))), h('span', { class: 'row-end' }, h('span', { class: 'row-value' }, euro(t.total)), h('span', { class: 'row-sub' }, `${euro(t.total / tripDays(t))} al giorno`)))))));
   if (Math.abs(trips.other) > 0.5) main.append(card('', title(n ? 'Altri viaggi, dal conto' : 'Mese per mese, dal conto', h('strong', {}, euro(trips.other))),
     h('div', { class: 'fields-in' }, ...trips.otherMonths.slice(0, 12).map(([m, v]) => field(cap(monthName(m)), euro(v)))), h('div', { class: 'btn-row' }, h('button', { class: 'btn soft', onclick: () => toCategory('Viaggi') }, 'Vedi i movimenti'))));
-  if (!state.split) main.append(splitwiseHint());
-  else {
+  main.append(...placeLinks('viaggio'));
+  if (!splitwise) { if (!state.pair) main.append(splitwiseHint()); } else {
     const mixed = state.meta.splitwise.groups.filter((g) => g.type === 'misto');
     main.append(h('div', { class: 'btn-row' }, mixed.length ? h('button', { class: 'btn fill', onclick: () => tripDialog(mixed[0], null) }, icon('plus', 18), 'Aggiungi un viaggio') : null, h('button', { class: 'btn fill', onclick: () => toSettings('splitwise') }, 'Gruppi e viaggi di Splitwise')),
       source('Un gruppo Splitwise per viaggio, oppure i viaggi riconosciuti dentro un gruppo di spese miste. Le spese pagate dal conto in quei giorni con categoria Viaggi finiscono nel viaggio giusto.'));
@@ -1094,11 +1117,338 @@ function renderTrip(main) {
   const linkBtn = (href, text) => h('a', { class: 'btn soft', href, target: '_blank', rel: 'noopener noreferrer' }, icon('photo', 20), text);
   main.append(h('div', { class: 'trip-hero' }, scene(t.name, t.id)),
     h('div', { class: 'trip-lead' }, big(euro(t.total), `${tripWhen(t)}, ${euro(t.total / tripDays(t))} al giorno`, 'answer'),
-      h('div', { class: 'btn-row' }, linkBtn(album || photoSearch(t), album ? 'Apri le foto del viaggio' : 'Cerca le foto'), h('button', { class: 'btn soft', onclick: () => tripDialog(t.group, t.source) }, album ? 'Modifica' : 'Modifica o collega album'))),
+      h('div', { class: 'btn-row' }, linkBtn(album || photoSearch(t), album ? 'Apri le foto del viaggio' : 'Cerca le foto'), h('button', { class: 'btn soft', onclick: () => (t.group.shared ? placeDialog(placeOf(t.group.place)) : tripDialog(t.group, t.source)) }, album || t.group.shared ? 'Modifica' : 'Modifica o collega album'), tripPerson(t))),
     cols('c11', card('', title('Per categoria'), h('div', { class: 'rows' }, ...t.cats.map((c) => row({ look: [TRIP_LOOK[c.name] || 'dots', 'viaggi'], name: c.name, value: euro(c.value), share: c.value / top, color: 'var(--k-viaggi)' })))),
-      items.length ? card('', title('Le spese più grandi'), h('div', { class: 'rows' }, ...items.slice(0, 6).map((x) => row({ name: x.row.desc, sub: `${shortDay(x.date)} · in tutto ${euro(x.row.cost)}`, value: euro(x.quota + x.rest, 2) }))),
+      items.length ? card('', title('Le spese più grandi'), h('div', { class: 'rows' }, ...items.slice(0, 6).map((x) => row({ name: x.row.desc, sub: `${shortDay(x.date)} · in tutto ${euro(x.row.cost)}${x.group.shared ? `, ${payer(x.row.mine ? 'tu' : x.group.members[1])}` : ''}`, value: euro(x.quota + x.rest, 2) }))),
         items.length > 6 ? h('details', {}, h('summary', {}, `Tutte le altre (${items.length - 6})`), h('div', { class: 'rows' }, ...items.slice(6).map((x) => row({ name: x.row.desc, sub: `${shortDay(x.date)} · in tutto ${euro(x.row.cost)}`, value: euro(x.quota + x.rest, 2) })))) : null) : null),
     source(`La tua quota è ${euro(t.split)} su ${euro(t.cost)} di spese divise${Math.abs(t.own) > 0.5 ? `, più ${euro(t.own)} pagati solo da te` : ''}.${here != null && Math.abs(here - t.total) > 0.5 ? ` ${cap(inThePeriod())} ne cadono ${euro(here)}.` : ''}`));
+}
+
+// ---------- Coppia ----------
+// Una persona con cui dividi case e viaggi. La logica, e cosa finisce nel file in comune, è in couple.js; qui le schermate.
+const hasCouple = () => !!state.meta.couple?.space;
+const coupleFile = () => state.meta.couple?.space?.file;
+const partner = (none = 'l\'altra persona') => state.meta.couple?.space?.name || none;
+const payer = (by) => (by === 'tu' ? 'pagata da te' : `pagata da ${by}`);
+function balanceText(long) {
+  const v = state.pair.balance;
+  if (Math.abs(v) < 0.5) return 'siete in pari';
+  return v > 0 ? (long ? `${partner()} ti deve` : `te li deve ${partner()}`) : long ? `Devi a ${partner()}` : `li devi a ${partner()}`;
+}
+const placeOf = (id) => state.pair?.places.find((p) => p.id === id);
+const placeLook = (p) => [p.type === 'casa' ? 'casa' : 'viaggi', p.type === 'casa' ? 'casa' : 'viaggi'];
+const placeWhen = (p) => (p.type === 'viaggio' ? tripWhen(p) : `${p.to ? `${fmtDate(p.from)} – ${fmtDate(p.to)}` : `dal ${longDate(p.from)}`}`);
+// Spese da confermare. In un viaggio le ricorrenti (abbonamenti, affitto) non c'entrano.
+const pairAsks = () => memo('asks', () => (state.pair?.places.length ? suggestions(state.meta.couple, state.pair.places, state.txs, state.taken, new Set(repeats().flatMap((s) => s.items.map((t) => t.id)))) : []));
+
+async function saveCouple(change) {
+  const next = { ...state.meta.couple }, now = new Date().toISOString();
+  for (const [k, v] of Object.entries(change)) if (v === null) delete next[k]; else next[k] = { ...v, updatedAt: now };
+  state.meta.couple = next;
+  await db.setMeta('couple', next);
+  render();
+}
+// Da quando si contano le spese insieme: dopo l'ultima già su Splitwise, altrimenti dall'inizio dell'anno dei dati.
+function coupleStart() {
+  const last = state.meta.splitwise.groups.filter((g) => g.type !== 'ignora').map((g) => span(g).to).sort().at(-1);
+  return last ? globalThis.FinanzeExpected.addDays(last, 1) : `${(dataBounds(state.txs)?.max || todayIso()).slice(0, 4)}-01-01`;
+}
+
+function coupleDialog(then) {
+  const s = state.meta.couple.space;
+  const input = (value, attrs) => h('input', { class: 'input', value: value || '', ...attrs });
+  const name = input(s?.name, { required: true, placeholder: 'Nome' }), bank = input(s?.bank, { placeholder: 'Nome e cognome, come nei bonifici' });
+  const me = input(s?.me || state.meta.splitwise.me, { required: true, placeholder: 'Il tuo nome' }), since = input(s?.since || coupleStart(), { type: 'date', required: true });
+  openDialog(s ? 'Chi siete' : 'Con chi dividi le spese?', h('div', { class: 'form' },
+    h('label', {}, 'La persona con cui dividi', name), h('label', {}, 'Come compare nei tuoi bonifici', bank),
+    h('p', { class: 'muted small' }, 'Facoltativo: serve a riconoscere i soldi che vi passate. Sono pareggi, non spese.'),
+    h('label', {}, 'Tu come ti chiami', me), s?.role === 'b' ? null : h('label', {}, 'Conta i bonifici tra voi dal', since)), async () => {
+    if (!name.value.trim() || !me.value.trim() || !since.value) { toast('Scrivi i due nomi e la data.'); return false; }
+    await saveCouple({ space: { role: 'a', ...s, name: name.value.trim(), bank: bank.value.trim(), me: me.value.trim(), since: since.value } });
+    if (then) setTimeout(then); // dopo che questa finestra si è chiusa
+    return true;
+  });
+}
+
+// preset: un viaggio di Splitwise da continuare, o il tipo già scelto.
+function placeDialog(p, preset = {}) {
+  const v = p || { type: 'casa', name: '', to: '', a: 50, ...preset }, role = state.meta.couple.space.role;
+  const name = h('input', { class: 'input', value: v.name, required: true, placeholder: v.type === 'casa' ? 'Casa' : 'Dove' });
+  const type = h('select', { class: 'select', disabled: !!p }, h('option', { value: 'casa' }, 'Casa'), h('option', { value: 'viaggio' }, 'Viaggio'));
+  type.value = v.type;
+  const from = h('input', { class: 'input', type: 'date', value: v.from || (v.type === 'casa' ? coupleStart() : ''), required: true }), to = h('input', { class: 'input', type: 'date', value: v.to || '' });
+  const mine = h('input', { class: 'input', type: 'number', min: 5, max: 95, step: 'any', value: role === 'a' ? v.a : 100 - v.a, inputmode: 'decimal' });
+  const toText = document.createTextNode(''), draw = () => { toText.textContent = type.value === 'casa' ? 'Al (vuoto se ci abitate ancora)' : 'Al'; };
+  type.addEventListener('change', () => { if (type.value === 'viaggio' && !v.from) from.value = ''; else if (!from.value) from.value = coupleStart(); draw(); });
+  draw();
+  openDialog(p ? v.name : 'Una casa o un viaggio insieme', h('div', { class: 'form' }, h('label', {}, 'Cos\'è', type), h('label', {}, 'Nome', name), h('label', {}, 'Dal', from), h('label', {}, toText, to),
+    h('label', {}, 'La tua parte, in percentuale', mine),
+    v.trip ? h('p', { class: 'muted small' }, 'Le spese già su Splitwise restano lì e non si contano due volte: qui si aggiungono quelle che mancano.') : null), async () => {
+    const q = Number(mine.value);
+    if (!name.value.trim() || !from.value || (type.value === 'viaggio' && !to.value) || (to.value && to.value < from.value)) { toast('Controlla il nome e le date.'); return false; }
+    if (!(q >= 5 && q <= 95)) { toast('La tua parte va da 5 a 95.'); return false; }
+    const id = p?.id || uid();
+    await saveCouple({ [`place|${id}`]: { ...(p || {}), id, type: type.value, name: name.value.trim(), from: from.value, to: to.value, a: role === 'a' ? q : 100 - q }, ...(v.trip ? { [`trip|${id}`]: { trip: v.trip } } : {}) });
+    if (!p) { go(routeOf('coppia', id)); if (pairAsks().some((x) => x.place.id === id)) setTimeout(() => askSheet(id)); }
+    return true;
+  }, p ? async () => {
+    if (!confirm(`Togliere “${p.name}” per tutti e due? I movimenti restano, ma non saranno più divisi.`)) return false;
+    await saveCouple({ [`place|${p.id}`]: { ...p, gone: true } });
+    if (state.view === 'coppia' && state.arg) go('coppia');
+    return true;
+  } : null);
+}
+// "Aggiungi una persona" da Casa o da un viaggio: se è la prima volta si dice prima chi è.
+const addPerson = (preset) => (hasCouple() ? placeDialog(null, preset) : coupleDialog(() => placeDialog(null, preset)));
+const tripPerson = (t) => {
+  const id = t.group.shared ? t.group.place : state.pair?.places.find((p) => state.meta.couple[`trip|${p.id}`]?.trip === t.id)?.id;
+  return id ? h('button', { class: 'btn soft', onclick: () => go(routeOf('coppia', id)) }, icon('coppia', 20), `Con ${partner()}`)
+    : h('button', { class: 'btn soft', onclick: () => addPerson({ type: 'viaggio', name: t.name, from: t.from, to: t.to, trip: t.id }) }, icon('coppia', 20), 'Aggiungi una persona');
+};
+function placeLinks(type) {
+  const list = (state.pair?.places || []).filter((p) => p.type === type);
+  return [...(type === 'casa' ? list.map((p) => notice(`${p.name}, tutte le spese tue e di ${partner()}`, () => go(routeOf('coppia', p.id)))) : []),
+    type === 'viaggio' || !list.length ? h('div', { class: 'btn-row' }, h('button', { class: 'btn fill', onclick: () => addPerson({ type }) }, icon('coppia', 18), type === 'casa' ? 'Aggiungi una persona' : `Aggiungi un viaggio con ${partner('un\'altra persona')}`)) : null].filter(Boolean);
+}
+
+// Una domanda sola per tutto quello che si può dividere. Nelle case la risposta vale anche per i prossimi pagamenti.
+function askSheet(id) {
+  const a = pairAsks().find((x) => x.place.id === id);
+  if (!a) return;
+  const home = a.place.type === 'casa', picks = new Map(a.list.map((x) => [x.key, x.on]));
+  const sum = (items) => items.reduce((s, t) => s - t.amount, 0);
+  openDialog(`Da dividere con ${partner()}?`, h('div', { class: 'form' },
+    h('p', { class: 'muted small' }, home ? `${a.place.name}: quello che spunti si divide, anche le prossime volte. Il resto rimane tuo e non te lo chiedo più.` : `${a.place.name}: spese in quei giorni, o prenotate prima. Quello che non spunti rimane tuo.`),
+    h('div', {}, ...a.list.map((x) => h('label', { class: 'check' }, h('input', { type: 'checkbox', checked: x.on, onchange: (e) => picks.set(x.key, e.target.checked) }),
+      h('span', { class: 'grow' }, txName(x.items.at(-1)), h('span', { class: 'muted small block' }, home ? `${x.items[0].category} · ${plural(x.items.length, 'pagamento', 'pagamenti')}` : `${shortDay(x.items[0].date)} · ${x.items[0].category}`)), h('strong', {}, euro(sum(x.items), 2)))))), async () => {
+    await saveCouple(Object.fromEntries([...picks].map(([k, on]) => (home ? [`payee|${id}|${k}`, { on }] : [`tx|${k}`, { to: on ? id : '' }]))));
+    toast('Fatto.');
+    return true;
+  });
+}
+
+const ITEM_CATS = ['Affitto', 'Casa e utenze', 'Spesa alimentare', 'Ristoranti e bar', 'Trasporti', 'Auto e carburante', 'Svago e sport', 'Viaggi', 'Shopping'];
+// Una spesa scritta a mano: contanti, o pagata dall'altra persona finché non carica i suoi documenti.
+function itemDialog(p, x) {
+  const { role } = state.meta.couple.space, you = role === 'a' ? 'b' : 'a';
+  const desc = h('input', { class: 'input', value: x?.desc || '', required: true, placeholder: p.type === 'casa' ? 'Affitto' : 'Cena' });
+  const amount = h('input', { class: 'input', inputmode: 'decimal', value: x ? String(x.amount).replace('.', ',') : '', placeholder: '0,00', required: true });
+  const date = h('input', { class: 'input', type: 'date', value: x?.date || (p.type === 'viaggio' ? p.to : todayIso()), max: todayIso(), required: true });
+  const cat = h('select', { class: 'select' }, ...ITEM_CATS.map((c) => h('option', { value: c }, c)));
+  cat.value = x?.cat || (p.type === 'casa' ? 'Affitto' : 'Viaggi');
+  const paid = h('select', { class: 'select' }, h('option', { value: you }, partner()), h('option', { value: role }, 'Tu'));
+  paid.value = x?.paid || you;
+  const again = h('input', { type: 'checkbox' });
+  openDialog(x ? 'Spesa scritta a mano' : 'Aggiungi una spesa', h('div', { class: 'form' }, h('label', {}, 'Cosa', desc), h('label', {}, 'Quanto è costata in tutto', amount), h('label', {}, 'Quando', date), h('label', {}, 'Chi ha pagato', paid), h('label', {}, 'Categoria', cat),
+    !x && p.type === 'casa' ? h('label', { class: 'check' }, again, 'Si è ripetuta ogni mese fino a oggi') : null,
+    h('p', { class: 'muted small' }, 'Se poi arriva il movimento vero, con lo stesso importo e una data vicina, prende il posto di questa.')), async () => {
+    const v = readNumber(amount.value);
+    if (!desc.value.trim() || !(v > 0) || !date.value) { toast('Scrivi cosa, quanto e quando.'); return false; }
+    const one = (d) => ({ place: p.id, date: d, amount: Math.round(v * 100) / 100, desc: desc.value.trim(), cat: cat.value, paid: paid.value }), change = {};
+    if (x) change[`item|${x.code.slice(2)}`] = one(date.value);
+    else for (let i = 0, d = date.value; i < 120 && d <= todayIso() && (!i || again.checked) && (!p.to || d <= p.to || !i); d = globalThis.FinanzeExpected.addMonths(date.value, ++i)) change[`item|${uid()}`] = one(d);
+    await saveCouple(change);
+    return true;
+  }, x ? async () => { await saveCouple({ [`item|${x.code.slice(2)}`]: null }); return true; } : null);
+}
+
+// Nella scheda di un movimento: dove si divide.
+function pairField(t) {
+  if (!hasCouple() || state.taken.has(t.id) || (t.amount > 0 && !isPartner(t, state.meta.couple.space) && t.category !== 'Rimborsi tra noi')) return null;
+  const now = state.meta.couple[`tx|${t.id}`]?.to ?? (state.pair.mine.moves.includes(t) ? 'pareggio' : state.pair.mine.spent.find((x) => x.t === t)?.place.id || '');
+  const pick = h('select', { class: 'select' }, h('option', { value: '' }, 'No, è solo mia'), ...(t.amount < 0 ? state.pair.places.map((p) => h('option', { value: p.id }, p.name)) : []), h('option', { value: 'pareggio' }, 'È un pareggio tra noi'));
+  pick.value = now;
+  return { el: h('label', {}, `Da dividere con ${partner()}`, pick), save: async () => { if (pick.value !== now) await saveCouple({ [`tx|${t.id}`]: { to: pick.value } }); } };
+}
+
+const pairRow = (x, withPlace) => row({ look: x.kind ? ['swap', 'grey'] : categoryLook(x.cat, 'spesa'), name: x.kind ? (x.mine ? `Hai dato a ${partner()}` : `${partner()} ti ha dato`) : x.desc,
+  sub: [fmtDate(x.date), x.kind ? 'pareggio' : x.mine ? 'tu' : partner(), withPlace && x.place?.name, x.hand && 'scritta a mano', x.covered && 'già su Splitwise'].filter(Boolean).join(' · '),
+  value: euro(x.amount, 2), valueSub: x.kind ? null : `tua parte ${euro(x.quota, 2)}`, onclick: () => openPair(x) });
+function openPair(x) {
+  const { role } = state.meta.couple.space;
+  if (x.tx) txDialog(x.tx);
+  else if (x.by === role && x.hand && x.place) itemDialog(x.place, x);
+  else toast(`Arriva dai dati di ${partner()}: si cambia dalla sua app.`);
+}
+const rowsOf = (list, n, withPlace) => [h('div', { class: 'rows' }, ...list.slice(0, n).map((x) => pairRow(x, withPlace))),
+  list.length > n ? h('details', {}, h('summary', {}, `Tutte le altre (${list.length - n})`), h('div', { class: 'rows' }, ...list.slice(n).map((x) => pairRow(x, withPlace)))) : null];
+const askNotices = (id) => pairAsks().filter((a) => !id || a.place.id === id).map((a) => { const n = a.list.filter((x) => x.on).length || a.list.length; return notice(`${a.place.name}: ${plural(n, 'voce', 'voci')} da dividere?`, () => askSheet(a.place.id)); });
+// Il saldo è vero solo fin dove si vedono i conti di entrambi.
+const halfView = () => (state.pair.until ? null : h('p', { class: 'callout' }, `Finché ${partner()} non carica i suoi documenti vedo solo quello che hai pagato tu e quello che scrivi a mano: il saldo non è ancora completo.`));
+
+function renderCouple(main) {
+  if (state.invite) main.append(card('hello', h('h2', {}, 'Ti hanno invitato a dividere le spese'),
+    h('p', { class: 'muted' }, 'Vedrete insieme le spese delle case e dei viaggi che avete in comune. Conti, stipendi, investimenti e tutti gli altri movimenti restano solo tuoi.'),
+    IN_APP ? h('p', { class: 'warn small' }, 'Da questa finestra Google non lascia accedere: apri il link in Chrome o Safari, dal menu in alto.') : null,
+    h('div', { class: 'btn-row' }, h('button', { class: 'btn primary', onclick: acceptInvite }, 'Accetta'), h('button', { class: 'btn soft', onclick: () => { dropInvite(); render(); } }, 'Non ora'))));
+  if (!hasCouple()) {
+    if (!state.invite) main.append(card('hello', h('h2', {}, 'Dividi case e viaggi con una persona'),
+      h('p', { class: 'muted' }, 'Scegli una casa o un viaggio: l\'app prende le spese dai movimenti già caricati e tiene il conto di chi deve quanto. Se anche l\'altra persona usa l\'app, ognuno vede lì le spese di tutti e due.'),
+      h('p', { class: 'muted' }, 'Conti, stipendi, investimenti e gli altri movimenti restano privati.'),
+      h('div', { class: 'btn-row' }, h('button', { class: 'btn primary', onclick: () => coupleDialog() }, 'Comincia'), h('button', { class: 'btn soft', onclick: pasteInvite }, 'Ho un invito'))));
+    return;
+  }
+  const v = state.pair, b = Math.abs(v.balance), pays = v.items.filter((x) => x.kind), spent = v.items.filter((x) => !x.kind), sum = (list) => list.reduce((a, x) => a + x.amount, 0);
+  main.append(h('div', { class: 'lead' }, big(euro(b, 2), balanceText(), 'answer'), h('div', { class: 'fields' }, field('Hai pagato tu', euro(sum(spent.filter((x) => x.mine)))), field(`Ha pagato ${partner()}`, euro(sum(spent.filter((x) => !x.mine)))),
+    pays.length ? field('Bonifici tra voi', plural(pays.length, 'pareggio', 'pareggi')) : null)), ...[halfView()].filter(Boolean));
+  const asks = askNotices();
+  if (asks.length) main.append(card('', title('Da confermare'), h('div', { class: 'notices' }, ...asks)));
+  const places = card('', title('Case e viaggi insieme'), v.places.length ? h('div', { class: 'rows' }, ...v.places.map((p) => { const list = spent.filter((x) => x.place.id === p.id);
+    return row({ look: placeLook(p), name: p.name, sub: `${placeWhen(p)} · ${plural(list.length, 'spesa', 'spese')}`, value: euro(sum(list)), onclick: () => go(routeOf('coppia', p.id)) }); })) : h('p', { class: 'muted' }, 'Aggiungi la casa in cui vivete o un viaggio: le spese le cerco io tra i movimenti.'),
+  h('div', { class: 'btn-row' }, h('button', { class: 'btn fill', onclick: () => placeDialog(null) }, icon('plus', 18), 'Aggiungi una casa o un viaggio')));
+  const side = h('div', { class: 'stack' }, v.items.length ? card('', title('Ultime spese'), ...rowsOf(v.items, 6, true).filter(Boolean)) : null, shareCard());
+  main.append(cols('c11', places, side));
+}
+
+function shareCard() {
+  const s = state.meta.couple.space, link2 = h('button', { class: 'btn soft', onclick: () => sendInvite() }, 'Manda di nuovo il link');
+  return card('', title('Condivisione'),
+    state.coupleError ? h('p', { class: 'warn small strong' }, state.coupleError) : null,
+    !s.file ? h('p', { class: 'muted' }, `Per ora lo vedi solo tu. Se ${partner()} usa l'app con il suo account, invitando ${partner()} vedrete le stesse spese.`)
+      : h('p', { class: 'muted' }, state.pair.joined ? `Collegato con ${partner()}${state.pair.until ? `, movimenti fino al ${fmtDate(state.pair.until)}` : ', ancora senza movimenti'}. Si aggiorna quando sincronizzi.` : `In attesa che ${partner()} accetti l'invito.`),
+    h('div', { class: 'btn-row' }, !s.file ? h('button', { class: 'btn primary', onclick: inviteDialog }, `Invita ${partner()}`) : s.role === 'a' && !state.pair.joined ? link2 : null, h('button', { class: 'btn soft', onclick: () => coupleDialog() }, 'Nomi e date')),
+    note(`Nel file in comune vanno solo le spese di queste case e di questi viaggi e i bonifici tra voi: data, descrizione breve, categoria e importo, più la data del tuo ultimo movimento. Conti, saldi, stipendi, investimenti e gli altri movimenti non escono dal tuo account. Il file sta nel Drive di chi ha mandato l'invito.`, 'Cosa vede l\'altra persona'),
+    h('button', { class: 'link', onclick: leaveCouple }, 'Smetti di dividere'));
+}
+
+function renderPlace(main) {
+  const p = placeOf(state.arg);
+  if (!p) { state.arg = ''; history.replaceState({ trail: [...(history.state?.trail || ['']).slice(0, -1), 'coppia'] }, '', '#coppia'); main.append(header('Coppia', { back: 'sezioni', period: false })); renderCouple(main); return; }
+  main.append(header(p.name, { back: 'coppia', period: false }));
+  const list = state.pair.items.filter((x) => x.place?.id === p.id), sum = (l, k = 'amount') => l.reduce((a, x) => a + x[k], 0), mine = list.filter((x) => x.mine);
+  main.append(h('div', { class: 'lead' }, big(euro(sum(list)), `in tutto, ${placeWhen(p)}`, 'answer'), h('div', { class: 'fields' }, field('Hai pagato tu', euro(sum(mine), 2)), field(`Ha pagato ${partner()}`, euro(sum(list) - sum(mine), 2)), field('La tua parte', euro(sum(list, 'quota'), 2)))),
+    ...[halfView()].filter(Boolean), ...askNotices(p.id),
+    h('div', { class: 'btn-row' }, h('button', { class: 'btn fill', onclick: () => itemDialog(p) }, icon('plus', 18), 'Aggiungi una spesa'), h('button', { class: 'btn soft', onclick: () => placeDialog(p) }, 'Modifica')));
+  const split = state.meta.couple[`trip|${p.id}`] ? 'Le spese di questo viaggio che stanno su Splitwise sono nella sua pagina in Viaggi.' : '';
+  main.append(card('', title('Le spese di tutti e due'), ...(list.length ? rowsOf(list, 30).filter(Boolean) : [h('p', { class: 'muted' }, 'Ancora nessuna spesa. Arrivano dai movimenti che caricate, oppure le aggiungi a mano.')]), split ? source(split) : null));
+}
+
+// ---------- Invito e file in comune ----------
+const inviteLink = (id) => `${location.origin}${location.pathname}#coppia/invito-${id}`;
+const INVITE = 'finanze-invito';
+// Un link d'invito aperto resta da parte finché la persona non risponde, anche se prima deve accedere.
+function keepInvite() {
+  const id = decodeURIComponent(location.hash).match(/^#coppia\/invito-([\w-]{10,})$/)?.[1];
+  if (id) { localStorage.setItem(INVITE, id); Object.assign(state, { view: 'coppia', arg: '' }); history.replaceState({ trail: ['coppia'] }, '', '#coppia'); }
+  state.invite = localStorage.getItem(INVITE) || '';
+  if (state.invite && state.invite === coupleFile()) dropInvite();
+  return !!id;
+}
+function dropInvite() { localStorage.removeItem(INVITE); state.invite = ''; }
+function pasteInvite() {
+  const box = h('input', { class: 'input', placeholder: 'Incolla il link che hai ricevuto', required: true });
+  openDialog('Ho un invito', h('div', { class: 'form' }, h('label', {}, 'Link', box)), async () => {
+    const id = box.value.trim().match(/invito-([\w-]{10,})/)?.[1];
+    if (!id) { toast('Non è un link d\'invito.'); return false; }
+    localStorage.setItem(INVITE, id); state.invite = id; render();
+    return true;
+  });
+}
+
+function inviteDialog() {
+  const email = h('input', { class: 'input', type: 'email', required: true, placeholder: 'nome@gmail.com', value: state.meta.couple.space.email || '' });
+  openDialog(`Invita ${partner()}`, h('div', { class: 'form' }, h('label', {}, `Account Google di ${partner()}`, email),
+    h('p', { class: 'muted small' }, 'Vedrà le spese di queste case e di questi viaggi e i bonifici tra voi, niente altro. Creo un file nel tuo Drive e lo condivido solo con questo indirizzo; poi ti do il link da mandare.')), async () => {
+    const to = email.value.trim();
+    if (!/^\S+@\S+\.\S+$/.test(to)) { toast('Controlla l\'indirizzo.'); return false; }
+    setTimeout(() => createInvite(to));
+    return true;
+  });
+}
+async function createInvite(email) {
+  if (!await signIn() || !await ready()) return;
+  try {
+    const tokenValue = await driveAccess(true), { account } = state.meta.sync, space = state.meta.couple.space;
+    let file = space.file;
+    if (!file) {
+      state.meta.couple = { ...state.meta.couple, space: { ...space, id: account } };
+      refreshSplit();
+      file = await drive.createShared(drive.folderIdFrom(state.meta.drive.folder), nextDoc(null, state.meta.couple, state.pair, uid(), new Date().toISOString()), tokenValue);
+      await saveCouple({ space: { ...space, id: account, email, file } }); // salvato subito: se la condivisione non riesce non nasce un secondo file
+    }
+    await drive.shareWith(file, email, tokenValue);
+    await syncState();
+    sendInvite();
+  } catch (err) { toast(`Invito non riuscito: ${err.message || err}`); render(); }
+}
+function sendInvite() {
+  const s = state.meta.couple.space, url = inviteLink(s.file), text = `Dividiamo le spese su Finanze: apri il link e accedi con ${s.email}.`;
+  const copy = async () => { try { await navigator.clipboard.writeText(`${text} ${url}`); toast('Link copiato.'); } catch { toast('Non riesco a copiare: tieni premuto sul link.'); } };
+  openSheet('Manda il link', h('div', { class: 'form' }, h('p', {}, `Solo ${s.email} può aprirlo. Mandalo a ${partner()} come preferisci.`), h('input', { class: 'input', readonly: true, value: url, 'aria-label': 'Link di invito' }),
+    h('div', { class: 'btn-row' }, navigator.share ? h('button', { class: 'btn primary', type: 'button', onclick: () => navigator.share({ text, url }).catch(() => {}) }, 'Condividi') : null, h('button', { class: `btn ${navigator.share ? 'soft' : 'primary'}`, type: 'button', onclick: copy }, 'Copia'))));
+}
+
+async function acceptInvite() {
+  const id = state.invite;
+  if (hasCouple() && (coupleFile() || state.pair.places.length)) { toast('Hai già uno spazio di coppia: prima tocca “Smetti di dividere”.'); return; }
+  if (!await signIn(accessHelp) || !await ready()) return;
+  try {
+    const tokenValue = await driveAccess(true);
+    try { await joinCouple(id, tokenValue); } catch (err) {
+      if (err.status !== 404 && err.status !== 403) throw err;
+      // L'app non vede i file di un altro account finché la persona non li sceglie nella finestra di Google: succede una volta sola.
+      drive.loadPicker().catch(() => {});
+      openSheet('Ultimo passo', h('div', { class: 'form' }, h('p', {}, 'Google ti mostra il file in comune: toccalo e poi tocca Seleziona. Serve solo questa volta.'),
+        h('p', { class: 'muted small' }, 'Se non vedi nessun file, hai fatto l\'accesso con un account diverso da quello invitato.'),
+        h('button', { class: 'btn primary large', type: 'button', onclick: async () => {
+          closeDialog();
+          try { if (await drive.pickShared(id, { project: PROJECT_NUMBER, key: PICKER_KEY }, tokenValue)) await joinCouple(id, tokenValue); } catch (e) { toast(`Invito: ${e.message || e}`); }
+        } }, 'Scegli il file')));
+    }
+  } catch (err) { toast(`Invito: ${err.message || err}`); }
+}
+async function joinCouple(id, tokenValue) {
+  const { doc } = await drive.readShared(id, tokenValue), who2 = await drive.account(tokenValue), { a, b } = doc.people;
+  if (doc.version > COUPLE_VERSION) throw new Error('serve una versione più nuova dell\'app: ricarica la pagina.');
+  if (a?.id === who2.id) throw new Error('questo spazio l\'hai creato tu: il link va aperto dall\'altra persona.');
+  if (b?.id && b.id !== who2.id) throw new Error('un\'altra persona ha già accettato questo invito.');
+  dropInvite();
+  state.meta.coupleDoc = doc; await db.setMeta('coupleDoc', doc);
+  await saveCouple({ space: { role: 'b', id: who2.id, me: who2.name || who2.email.split('@')[0], name: a?.name || 'Altra persona', bank: '', since: a?.since || coupleStart(), file: id } });
+  await syncState();
+  go('coppia'); render();
+  toast(`Ora dividi le spese con ${partner()}.`);
+}
+
+async function leaveCouple() {
+  const s = state.meta.couple.space;
+  if (!confirm(`Smettere di dividere le spese con ${partner()}? ${s.file ? (s.role === 'a' ? 'Il file in comune va nel cestino del tuo Drive e sparisce anche dall\'altra app. ' : 'Le tue spese spariscono dal file in comune. ') : ''}I tuoi movimenti restano.`)) return;
+  try {
+    if (s.file) {
+      const tokenValue = await driveAccess(true);
+      if (s.role === 'a') await drive.trashShared(s.file, tokenValue);
+      else { const { version, doc } = await drive.readShared(s.file, tokenValue); delete doc.people.b; if (!await drive.writeShared(s.file, version, doc, tokenValue)) throw new Error('il file è in uso: riprova tra poco.'); }
+    }
+  } catch (err) { if (err.status !== 404) { toast(`Non riuscito: ${err.message || err}`); return; } } // 404: il file non c'è già più
+  state.meta.couple = {}; state.meta.coupleDoc = null; state.coupleError = '';
+  await db.setMeta('coupleDoc', null); await db.setMeta('couple', {});
+  go('coppia'); render();
+}
+
+// Legge la parte dell'altra persona e scrive la mia, se è cambiata. Un problema qui non ferma il resto della sincronizzazione.
+async function syncCouple(tokenValue) {
+  const file = coupleFile();
+  if (!file) return;
+  let moved = false;
+  try {
+    for (let i = 0; ; i++) {
+      const { version, doc } = await drive.readShared(file, tokenValue);
+      if (doc.version > COUPLE_VERSION) throw new Error('le spese in comune sono state salvate da una versione più nuova dell\'app: ricarica la pagina.');
+      if (canon(doc) !== canon(state.meta.coupleDoc)) { state.meta.coupleDoc = doc; await db.setMeta('coupleDoc', doc); moved = true; }
+      refreshSplit();
+      const next = state.pair && nextDoc(doc, state.meta.couple, state.pair, uid(), new Date().toISOString());
+      if (!next) break;
+      if (!await drive.writeShared(file, version, next, tokenValue)) { if (i < 4) continue; throw new Error('le spese in comune sono in uso: riprova tra poco.'); }
+      state.meta.coupleDoc = next; await db.setMeta('coupleDoc', next); moved = true;
+      break;
+    }
+    if (state.coupleError) moved = true;
+    state.coupleError = '';
+  } catch (err) {
+    state.coupleError = err.status === 404 ? `Non vedo più il file in comune: ${partner()} potrebbe aver smesso di condividerlo.` : cap(String(err.message || err));
+    moved = true;
+  }
+  if (moved && !occupied()) redraw();
 }
 
 // ---------- Lavoro ----------
@@ -1554,21 +1904,22 @@ function txForm(t, preset) {
   makeRule.addEventListener('change', updatePreview);
   updatePreview();
   const src = { manual: 'scelta da te', rule: 'da una tua regola', default: 'da una regola predefinita', bank: 'dalla banca', history: 'dallo storico', refund: 'dal pagamento stornato' }[t.categorySource] || '';
-  const sw = state.stat !== state.txs ? state.split?.links.get(t.id) : null;
+  const sw = state.stat !== state.txs ? state.split?.links.get(t.id) : null, pair = pairField(t);
   const body = h('div', { class: 'form' },
     h('div', { class: 'tx-detail' },
       h('div', { class: 'wrap' }, t.op),
       t.details ? h('div', { class: 'muted small wrap' }, t.details) : null,
       t.bankCategory ? h('div', { class: 'muted small' }, `Categoria della banca: ${t.bankCategory}`) : null,
       src && t.category ? h('div', { class: 'muted small' }, `Categoria ${src}`) : null,
-      sw ? h('div', { class: 'muted small' }, `Splitwise, ${sw.group.name}: “${sw.row.desc}”, ${euro(sw.row.cost, 2)}. ${sw.role === 'pareggio' ? 'È un pareggio: non conta come spesa.' : `Conta solo la tua quota, in “${sw.category}”.`}`) : null),
+      sw && !sw.group.shared ? h('div', { class: 'muted small' }, `Splitwise, ${sw.group.name}: “${sw.row.desc}”, ${euro(sw.row.cost, 2)}. ${sw.role === 'pareggio' ? 'È un pareggio: non conta come spesa.' : `Conta solo la tua quota, in “${sw.category}”.`}`) : null),
     h('label', {}, 'Categoria', cat), nc.box,
-    h('label', { class: 'check' }, makeRule, 'Fai così anche la prossima volta'), patternLabel, preview,
+    h('label', { class: 'check' }, makeRule, 'Fai così anche la prossima volta'), patternLabel, preview, pair?.el,
     h('label', {}, 'Nota', noteBox));
   const save = async () => {
     let category = cat.value || null;
     if (category === '__new__') { category = await nc.create(); if (!category) return false; }
     t.note = noteBox.value.trim() || undefined;
+    await pair?.save();
     await assign(t, category, makeRule.checked, pattern.value);
     return true;
   };
@@ -1779,7 +2130,7 @@ function splitwiseSettings() {
     h('option', { value: '' }, 'Scegli il tuo nome'), ...names.map((n) => h('option', { value: n }, n)));
   me.value = sw.me || '';
   const count = h('input', { type: 'checkbox', checked: sw.count !== false, onchange: async () => { sw.count = count.checked; await db.setMeta('splitwise', sw); render(); } });
-  const open = state.split?.open || [];
+  const open = (state.split?.open || []).filter((o) => !o.group.shared);
   return [note('Su Splitwise apri un gruppo, ingranaggio, “Export as spreadsheet”, e importa qui il CSV oppure mettilo su Drive nella sottocartella “splitwise”: lo legge Sincronizza. Per aggiornare un gruppo basta esportarlo di nuovo. Il file non contiene il nome del gruppo: dagli un nome tu, per esempio “Vacanza al mare.csv”, oppure scrivilo qui con Modifica: alla sincronizzazione successiva anche il file su Drive prende quel nome.', 'Come funziona'),
     h('div', { class: 'btn-row' }, h('button', { class: 'btn soft', onclick: () => file.click() }, 'Importa CSV di Splitwise'), file),
     sw.groups.length ? h('div', { class: 'form' }, h('label', {}, 'Su Splitwise sei', me),
@@ -1973,7 +2324,7 @@ function syncState({ ask = false } = {}) {
 
 async function syncOnce(ask) {
   if (!clientId() || (!ask && !state.meta.sync.account)) return false;
-  const tokenValue = ask ? await driveAccess(state.meta.drive.sort !== false) : await drive.currentToken(clientId());
+  const tokenValue = ask ? await driveAccess(state.meta.drive.sort !== false || !!coupleFile()) : await drive.currentToken(clientId());
   if (!tokenValue) return false;
   const who = await drive.account(tokenValue), info = state.meta.sync;
   if (info.account && info.account !== who.id) {
@@ -2012,6 +2363,7 @@ async function syncOnce(ask) {
     state.meta.sync = { account: who.id, email: who.email, at: new Date().toISOString(), dirty: changes !== seen };
     await db.setMeta('syncInfo', state.meta.sync);
     if (state.meta.sync.dirty) pushSoon();
+    await syncCouple(tokenValue);
     showSyncStatus();
     return true;
   }
@@ -2622,6 +2974,11 @@ async function importJson(file) {
     if (data.meta?.values) { state.meta.values = { ...data.meta.values, ...state.meta.values }; await db.setMeta('values', state.meta.values); }
     if (data.meta?.issued) { state.meta.issued = { ...data.meta.issued, ...state.meta.issued }; await db.setMeta('issued', state.meta.issued); }
     if (data.meta?.reminders) { state.meta.reminders = { ...data.meta.reminders, ...state.meta.reminders }; await db.setMeta('reminders', state.meta.reminders); }
+    if (data.meta?.couple) {
+      const cur = { ...state.meta.couple };
+      for (const [k, c] of Object.entries(data.meta.couple)) if (!cur[k] || stamp(c) > stamp(cur[k])) cur[k] = c;
+      state.meta.couple = cur; await db.setMeta('couple', cur);
+    }
     if (data.meta?.statements) { state.meta.statements = { ...data.meta.statements, ...state.meta.statements }; await db.setMeta('statements', state.meta.statements); }
     await recategorizeAll();
     state.meta.imports.push({ at: new Date().toISOString(), file: file.name, added: fresh.length, duplicates: data.transactions.length - fresh.length });
@@ -2634,7 +2991,7 @@ async function importJson(file) {
   }
 }
 
-const BACKUP_META = ['historyCutoff', 'customCategories', 'portfolio', 'events', 'issued', 'reminders', 'payslips', 'contracts', 'values', 'forecasts', 'splitwise', 'statements', 'ui'];
+const BACKUP_META = ['historyCutoff', 'customCategories', 'portfolio', 'events', 'issued', 'reminders', 'payslips', 'contracts', 'values', 'forecasts', 'splitwise', 'couple', 'statements', 'ui'];
 const backupOf = ({ tx, rules, phases, meta }) => ({ app: APP_ID, version: 1, exportedAt: new Date().toISOString(), transactions: tx, rules, phases, meta: Object.fromEntries(BACKUP_META.map((k) => [k, meta[k]])) });
 
 async function shareFile(data, name) {
@@ -2691,6 +3048,7 @@ async function init() {
   history.replaceState({ trail: history.state?.trail || [currentRoute()] }, '', `#${currentRoute()}`);
   window.addEventListener('popstate', () => {
     const { view, arg } = parseRoute(location.hash.slice(1)), route = routeOf(view, arg);
+    if (keepInvite()) { render(); return; }
     if (route === currentRoute()) return;
     scrolls.set(currentRoute(), window.scrollY);
     if ($('#dialog').open) closeDialog();
@@ -2698,6 +3056,7 @@ async function init() {
   });
   $('#dialog').addEventListener('click', (e) => { if (e.target === e.currentTarget && e.currentTarget.querySelector('.sheet')) closeDialog(); });
   await load();
+  await keepInvite();
   db.onChange(dataChanged);
   if (tabs) tabs.onmessage = otherTabChanged;
   db.requestPersistence();

@@ -86,7 +86,7 @@ async function api(path, accessToken, asBuffer = false, init = {}) {
   if (!res.ok) {
     let msg = `${res.status}`;
     try { msg = (await res.json()).error?.message || msg; } catch { /* corpo non JSON */ }
-    throw new Error(`Google Drive ha risposto: ${msg}`);
+    throw Object.assign(new Error(`Google Drive ha risposto: ${msg}`), { status: res.status });
   }
   if (asBuffer === null) return null; // risposta vuota
   return asBuffer ? new Uint8Array(await res.arrayBuffer()) : res.json();
@@ -95,8 +95,8 @@ async function api(path, accessToken, asBuffer = false, init = {}) {
 // Account che ha dato il permesso: { id, email }.
 export async function account(accessToken) {
   if (token?.account && token.access_token === accessToken) return token.account;
-  const { user } = await api('/about?fields=user(emailAddress,permissionId)', accessToken);
-  const who = { id: user?.permissionId || '', email: user?.emailAddress || '' };
+  const { user } = await api('/about?fields=user(emailAddress,permissionId,displayName)', accessToken);
+  const who = { id: user?.permissionId || '', email: user?.emailAddress || '', name: user?.displayName || '' };
   if (token?.access_token === accessToken) { token.account = who; await db.setMeta('driveToken', token); }
   return who;
 }
@@ -132,6 +132,61 @@ export async function writeState(docs, doc, accessToken) {
   await api(`${UPLOAD}/files/${main.id}?uploadType=media&fields=id`, accessToken, false, { method: 'PATCH', headers: { 'Content-Type': 'application/gzip' }, body });
   for (const f of extra) await api(`/files/${f.id}`, accessToken, null, { method: 'DELETE' });
   return true;
+}
+
+// ---------- File in comune tra due persone (couple.js) ----------
+// Un solo file nel Drive di chi crea lo spazio, condiviso con l'altra persona e con nessun altro.
+const COUPLE_FILE = 'Finanze, spese in coppia.json';
+const asJson = (doc) => new Blob([JSON.stringify(doc)], { type: 'application/json' });
+export async function createShared(folderId, doc, accessToken) {
+  const form = new FormData();
+  form.append('metadata', new Blob([JSON.stringify({ name: COUPLE_FILE, parents: [folderId], mimeType: 'application/json', writersCanShare: false })], { type: 'application/json' }));
+  form.append('file', asJson(doc));
+  return (await api(`${UPLOAD}/files?uploadType=multipart&fields=id`, accessToken, false, { method: 'POST', body: form })).id;
+}
+// Senza mail di Google: parlerebbe di un file .json. L'invito è il link dell'app, lo manda la persona.
+export const shareWith = (id, email, accessToken) => api(`/files/${encodeURIComponent(id)}/permissions?sendNotificationEmail=false&fields=id`, accessToken, false, {
+  method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ type: 'user', role: 'writer', emailAddress: email }) });
+export async function readShared(id, accessToken) {
+  const { version, trashed } = await api(`/files/${encodeURIComponent(id)}?fields=version,trashed`, accessToken);
+  if (trashed) throw Object.assign(new Error('il file in comune è stato eliminato.'), { status: 404 });
+  const doc = JSON.parse(new TextDecoder().decode(await api(`/files/${encodeURIComponent(id)}?alt=media`, accessToken, true)));
+  if (doc?.app !== 'finanze-coppia') throw new Error('non è un file di spese in coppia.');
+  return { version, doc };
+}
+// Restituisce false, senza scrivere, se nel frattempo ha salvato l'altra persona.
+export async function writeShared(id, version, doc, accessToken) {
+  if ((await api(`/files/${encodeURIComponent(id)}?fields=version`, accessToken)).version !== version) return false;
+  await api(`${UPLOAD}/files/${encodeURIComponent(id)}?uploadType=media&fields=id`, accessToken, false, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: asJson(doc) });
+  return true;
+}
+export const trashShared = (id, accessToken) => api(`/files/${encodeURIComponent(id)}?fields=id`, accessToken, false, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: '{"trashed":true}' });
+
+// Chi dà all'app il permesso sui soli file dell'app non vede un file creato da un altro account finché non lo sceglie, una
+// volta, nella finestra di Google (Picker). Chi ha dato l'accesso a tutto Drive non ne ha bisogno.
+let pickerPromise;
+export function loadPicker() {
+  if (window.google?.picker) return Promise.resolve();
+  pickerPromise ||= new Promise((resolve, reject) => {
+    const s = document.createElement('script');
+    s.src = 'https://apis.google.com/js/api.js'; s.async = true;
+    s.onload = () => window.gapi.load('picker', { callback: resolve, onerror: () => reject(new Error('Non riesco ad aprire la finestra di Google.')) });
+    s.onerror = () => { pickerPromise = null; reject(new Error('Non riesco ad aprire la finestra di Google: sei online?')); };
+    document.head.appendChild(s);
+  });
+  return pickerPromise;
+}
+/** true se la persona ha scelto il file. */
+export async function pickShared(id, { project, key }, accessToken) {
+  await loadPicker();
+  const P = window.google.picker;
+  return new Promise((resolve) => {
+    const view = new P.DocsView(P.ViewId.DOCS).setFileIds(id);
+    const b = new P.PickerBuilder().setAppId(project).setOAuthToken(accessToken).setLocale('it').addView(view).setTitle('Tocca il file e poi Seleziona')
+      .setCallback((r) => { if (r.action === P.Action.PICKED) resolve((r.docs || []).some((d) => d.id === id)); else if (r.action === P.Action.CANCEL) resolve(false); });
+    if (key) b.setDeveloperKey(key);
+    b.build().setVisible(true);
+  });
 }
 
 // PDF della cartella e delle sue sottocartelle (fino a 3 livelli: es. finanze/estratti conto, finanze/investimenti/rendiconti titoli).

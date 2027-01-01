@@ -115,7 +115,10 @@ const BY_WORDS = [
   ['Acquisti e regali', /\b(SOUVENIR\w*|REGAL[OI]|MAGNET[EI]|CALAMITA|CARTOLIN[AE]|MONUMENTINO)\b/],
 ];
 const pick = (list, text) => list.find(([, re]) => re.test(text))?.[0];
-export const tripCategory = (row) => pick(BY_ICON, normText(row.category)) || pick(BY_WORDS, normText(row.desc)) || 'Altro';
+// Spese in coppia (couple.js): la categoria è già quella dell'app, in row.app.
+const FROM_APP = { 'Svago e sport': 'Attività', Shopping: 'Acquisti e regali', Regali: 'Acquisti e regali', Delivery: 'Ristoranti e bar' };
+const fromApp = (app) => FROM_APP[app] || TRIP_CATEGORIES.find((c) => c.name === app && app !== 'Altro')?.name;
+export const tripCategory = (row) => (row.app && fromApp(row.app)) || pick(BY_ICON, normText(row.category)) || pick(BY_WORDS, normText(row.desc)) || 'Altro';
 
 // Categoria dell'app per le spese di tutti i giorni divise in un gruppo misto.
 const DAILY = { Alloggio: 'Viaggi', Voli: 'Viaggi', Attività: 'Svago e sport', 'Acquisti e regali': 'Shopping', Altro: 'Altre spese' };
@@ -158,6 +161,7 @@ export const rowTrip = (g, row) => { const k = rowKey(row), ts = g.trips || []; 
 
 /** I viaggi di un gruppo: il gruppo intero, o quelli separati dentro un gruppo misto. */
 export function tripsOf(g) {
+  if (g.shared) return g.type !== 'viaggio' ? [] : [g.trip || { id: g.id, name: g.name, album: '', from: g.from, to: g.to, group: g, source: g }];
   if (g.type === 'viaggio') return [{ id: g.id, name: g.name, album: g.album || '', ...tripDates(g), group: g, source: g }];
   if (g.type === 'misto') return (g.trips || []).map((t) => ({ id: `${g.id}|${t.id}`, name: t.name, album: t.album || '', from: t.from, to: t.to, group: g, source: t }));
   return [];
@@ -276,6 +280,7 @@ export function mergeGroups(mine, incoming) {
 
 // Categoria dell'app per una spesa di casa. La descrizione vince: su Splitwise la categoria è spesso "Generali".
 export function homeCategory(row) {
+  if (row.app) return ['Affitto', 'Spesa alimentare', 'Ristoranti e bar', 'Delivery', 'Salute'].includes(row.app) ? row.app : 'Casa e utenze';
   const d = normText(row.desc), c = normText(row.category);
   if (/AFFITTO|CAPARRA|CONDOMINI| TARI |\bRENT\b/.test(d)) return 'Affitto';
   if (/ALIMENTARI|GROCERIES/.test(c)) return 'Spesa alimentare';
@@ -301,6 +306,7 @@ const TRANSFER = /BONIFIC|PAYPAL|BANCOMAT|SPLITWISE|SATISPAY|TRASFERIMENTO|GIROC
  *   links  id movimento → { role: 'spesa'|'pareggio', group, row }
  *   items  ogni spesa divisa con la tua quota (anche fuori dal periodo coperto dal conto)
  *   open   pareggi di cui non si trova il movimento sul conto
+ * Un gruppo con shared viene da couple.js: le sue righe dicono già quale movimento le ha pagate (txId).
  */
 export function reconcile(txs, groups, me) {
   const links = new Map(), items = [], open = [], adjust = [];
@@ -313,7 +319,8 @@ export function reconcile(txs, groups, me) {
     .filter((t) => !links.has(t.id) && near(t, date, before, after) && ok(t))
     .sort((a, b) => Math.abs(days(date, when.get(a.id))) - Math.abs(days(date, when.get(b.id))))[0];
   const isTransfer = (x) => x.category === 'Rimborsi tra noi' || TRANSFER.test(normText(`${x.op} ${x.details}`));
-  const active = groups.map((g) => ({ g, i: g.members.indexOf(me) })).filter(({ g, i }) => i >= 0 && g.type !== 'ignora');
+  const byId = new Map(txs.map((t) => [t.id, t]));
+  const active = groups.map((g) => ({ g, i: g.mine ?? g.members.indexOf(me) })).filter(({ g, i }) => i >= 0 && g.type !== 'ignora');
   const each = (fn) => active.forEach(({ g, i }) => g.rows.forEach((row) => { if (row.currency === 'EUR' && row.net[i]) fn(g, row, share(row, i), row.net[i]); }));
 
   const trips = new Map(active.map(({ g }) => [g, tripsOf(g)]));
@@ -321,6 +328,7 @@ export function reconcile(txs, groups, me) {
   const settle = [];
   each((g, row, _s, net) => { if (row.payment && covered.has(row.date.slice(0, 7))) settle.push({ group: g, row, net }); });
   const left = settle.filter(({ group, row, net }) => {
+    if (group.shared) { const mine = byId.get(row.txId); if (mine && !links.has(mine.id)) links.set(mine.id, { role: 'pareggio', group, row }); return false; }
     const t = find(-net, row.date, 7, 15, isTransfer);
     if (t) links.set(t.id, { role: 'pareggio', group, row });
     return !t;
@@ -335,22 +343,24 @@ export function reconcile(txs, groups, me) {
     if (row.payment) return;
     const inBank = covered.has(row.date.slice(0, 7));
     const spent = (x) => categoryKind(x.category, x.amount) === 'spesa' && x.category !== 'Rimborsi tra noi';
-    let t = inBank && s.paid > 0 ? find(-s.paid, row.date, 7, 10, spent) : null;
+    const own = row.txId ? byId.get(row.txId) : null;
+    if (own && links.has(own.id)) return; // già divisa su Splitwise
+    let t = own || (!g.shared && inBank && s.paid > 0 ? find(-s.paid, row.date, 7, 10, spent) : null);
     let date = row.date;
     // Voli e alloggi si pagano mesi prima, ma su Splitwise spesso si scrivono durante il viaggio.
     let early = false;
-    if (!t && inBank && s.paid >= 40 && g.type !== 'casa' && ['Voli', 'Alloggio'].includes(tripCategory(row))) { t = find(-s.paid, row.date, 150, 10, spent); early = !!t; }
+    if (!t && !g.shared && inBank && s.paid >= 40 && g.type !== 'casa' && ['Voli', 'Alloggio'].includes(tripCategory(row))) { t = find(-s.paid, row.date, 150, 10, spent); early = !!t; }
     // La caparra persa si scrive alla fine, ma i soldi sono usciti all'inizio: la rettifica va sul mese del deposito.
-    if (!t && s.paid > 0 && g.type === 'casa' && DEPOSIT.test(normText(row.desc))) {
+    if (!t && !g.shared && s.paid > 0 && g.type === 'casa' && DEPOSIT.test(normText(row.desc))) {
       t = txs.find((x) => !links.has(x.id) && x.amount <= -s.paid && x.date <= row.date && DEPOSIT.test(normText(`${x.op} ${x.details}`)));
       if (t) date = t.date;
     }
-    const trip = trips.get(g).find((x) => x.source === (g.type === 'viaggio' ? g : rowTrip(g, row))) || null;
+    const trip = (g.shared ? trips.get(g)[0] : trips.get(g).find((x) => x.source === (g.type === 'viaggio' ? g : rowTrip(g, row)))) || null;
     const known = t && t.category !== UNCATEGORIZED && t.category; // nei gruppi misti la categoria del conto è più precisa
-    const category = t?.categorySource === 'manual' ? t.category : trip ? 'Viaggi' : g.type === 'misto' ? known || dailyCategory(row) : homeCategory(row);
+    const category = g.shared ? (trip ? 'Viaggi' : homeCategory(row)) : t?.categorySource === 'manual' ? t.category : trip ? 'Viaggi' : g.type === 'misto' ? known || dailyCategory(row) : homeCategory(row);
     if (t) links.set(t.id, { role: 'spesa', group: g, row, category });
     items.push({ group: g, trip, row, date, category, inBank, tx: t || null, rest: t ? r2(-t.amount - s.paid) : 0, ...s });
-    if (inBank) adjust.push({ id: `sw|${g.id}|${items.length}`, virtual: true, date: early ? t.date : date, amount: net, op: row.desc, details: g.name, category, categorySource: 'splitwise' });
+    if (inBank) adjust.push({ id: `sw|${g.id}|${items.length}`, virtual: true, shared: g.shared, date: early ? t.date : date, amount: net, op: row.desc, details: g.name, category, categorySource: 'splitwise' });
   });
   const out = txs.map((t) => {
     const l = links.get(t.id);
@@ -362,7 +372,7 @@ export function reconcile(txs, groups, me) {
 }
 
 export const HOUSE_LINES = ['Affitto, condominio e Tari', 'Bollette, internet e telefono', 'Arredo e altro per la casa'];
-const lineOf = (category, row) => (category === 'Affitto' ? HOUSE_LINES[0] : !row || BILLS.test(normText(`${row.desc} ${row.category}`)) ? HOUSE_LINES[1] : HOUSE_LINES[2]);
+export const lineOf = (category, row) => (category === 'Affitto' ? HOUSE_LINES[0] : row?.app ? HOUSE_LINES[row.app === 'Casa e utenze' ? 1 : 2] : !row || BILLS.test(normText(`${row.desc} ${row.category}`)) ? HOUSE_LINES[1] : HOUSE_LINES[2]);
 
 // Dettaglio delle spese di casa: la prima voce che riconosce la spesa. Per le bollette la categoria di Splitwise vale
 // più della descrizione, perché lo stesso fornitore può vendere luce e gas.
@@ -417,7 +427,7 @@ export function houseAndTrips(rec, from, to) {
   for (const x of items) {
     if (x.trip) { const t = tripOf(x.trip); t.split += x.quota; t.own += x.rest; t.cost += x.row.cost; addCat(t, tripCategory(x.row), x.quota + x.rest); continue; }
     if (x.category === 'Viaggi') { addOther(x.date, x.quota + x.rest); continue; }
-    if (isHome(x.category)) { const l = lines.get(lineOf(x.category, x.row)); l.split += x.quota; l.own += x.rest; l.entries.push({ date: x.date, desc: x.row.desc, value: x.quota + x.rest, from: x.group.name, ...houseDetail(l.name, x.row.desc, x.row.category) }); months.add(x.date.slice(0, 7)); }
+    if (isHome(x.category)) { const l = lines.get(lineOf(x.category, x.row)); l.split += x.quota; l.own += x.rest; l.entries.push({ date: x.date, desc: x.row.desc, value: x.quota + x.rest, from: x.group.name, by: x.group.shared ? (x.row.mine ? 'tu' : x.group.members[1]) : '', ...houseDetail(l.name, x.row.desc, x.row.category) }); months.add(x.date.slice(0, 7)); }
     else if (x.category === 'Spesa alimentare' && !x.inBank) addFood(x.date, x.quota);
   }
   for (const t of bank) {

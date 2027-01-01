@@ -29,6 +29,7 @@ I dati stanno sui tuoi dispositivi (IndexedDB) e nel tuo Google Drive, che li ti
 | `js/sorting.js` | Decide quali PDF su Drive spostare o rinominare quando sincronizzi |
 | `js/compare.js`, `js/tax.js` | Confronto annuo tra lavori; IRPEF e detrazioni per anno |
 | `js/splitwise.js` | Export CSV dei gruppi Splitwise: lettura, abbinamento ai movimenti del conto, quota tua per casa e viaggi |
+| `js/couple.js` | Spese in coppia: cosa si divide, cosa finisce nel file in comune, saldo e pareggi, spese pagate a turno |
 | `js/drive.js` | Google Drive: accesso, file dei dati dell'app, lettura e riordino della cartella dei documenti |
 | `sw.js`, `manifest.webmanifest`, `icons/` | Installazione come app e funzionamento offline |
 | `vendor/xlsx.full.min.js` | SheetJS 0.18.5 per leggere i file Excel |
@@ -74,7 +75,7 @@ Il foglio di stile parte dal telefono; da 960 px in su valgono le regole in fond
 ## Com'è fatta
 
 - **Core, sempre presente:** Home (come sta andando e cosa sistemare), Movimenti, Documenti. Il periodo in alto si sceglie una volta e vale in tutta l'app: anno, fase, ultimi 12 mesi o tutto lo storico.
-- **Sezioni, da accendere, spegnere e riordinare:** Patrimonio, Risparmi (con le fasi), Casa, Viaggi, Lavoro, Investimenti, Ricorrenti. Stesso schema per tutte: un numero grande, un grafico, un elenco che si apre, la fonte. L'ordine è salvato nel dispositivo e nel backup; spegnere una sezione non cancella i dati.
+- **Sezioni, da accendere, spegnere e riordinare:** Patrimonio, Risparmi (con le fasi), Casa, Viaggi, Lavoro, Investimenti, Ricorrenti, Coppia (facoltativa: `optional` in `SECTIONS`, compare quando serve). Stesso schema per tutte: un numero grande, un grafico, un elenco che si apre, la fonte. L'ordine è salvato nel dispositivo e nel backup; spegnere una sezione non cancella i dati.
 - **Fonti:** Intesa, buste paga, rendiconti titoli, Splitwise. Alimentano core e sezioni, non hanno una pagina loro.
 - **Impostazioni:** Drive, Splitwise, notifiche, categorie, regole, dati presenti, versione.
 
@@ -110,6 +111,11 @@ Per aggiungere una sezione: una riga in `SECTIONS` (`js/app.js`) con nome, doman
 - **Più viaggi in un gruppo solo:** un gruppo di spese miste viene diviso in viaggi, riconosciuti da date ravvicinate con voli, alloggi o trasporti, comprese le prenotazioni dei 3 mesi prima. In Impostazioni → Splitwise, sotto il gruppo, si correggono nome, date e spese di ogni viaggio, se ne aggiungono o se ne tolgono. Il resto conta nelle categorie di tutti i giorni. Riesportando il gruppo si aggiungono solo i viaggi nuovi. I gruppi importati con versioni precedenti si aggiornano da soli all'apertura.
 - **Dentro ogni viaggio:** in Viaggi ogni viaggio si apre e mostra la tua quota per categoria, dalle icone di Splitwise. Le spese "Generali" si leggono dalla descrizione, e se non dice niente vanno in "Altro".
 - **Dentro le spese di casa:** in Casa ogni voce si apre: sotto-voci (affitto, condominio, Tari, luce, gas, internet…), media al mese, andamento mese per mese e singole spese. La spesa alimentare mostra l'andamento e porta ai movimenti.
+- **Coppia:** in Casa o in un viaggio, "Aggiungi una persona". L'app cerca tra i movimenti le spese da dividere e chiede conferma: in una casa la risposta vale per quella controparte, anche per i pagamenti futuri; in un viaggio vale per la singola spesa. Il saldo somma quanto ha pagato ognuno, la quota (metà, o quella scelta per ogni luogo) e i pareggi.
+  - *Bonifici tra i due:* si riconoscono dal nome e diventano pareggi, non spese. Se hanno già una categoria precisa (es. Affitto) restano come sono, perché possono essere la tua parte di una spesa che l'app non vede: si cambia dalla scheda del movimento. Lo stesso bonifico visto dai due conti conta una volta.
+  - *Splitwise:* le spese già conciliate con un gruppo non vengono proposte, e quelle dell'altra persona che sono già su Splitwise non contano due volte. La data di partenza proposta è il giorno dopo l'ultima spesa nei gruppi. Un viaggio di Splitwise può continuare qui: resta una scheda sola.
+  - *Se l'altra persona non ha dati:* si possono scrivere a mano le spese che ha pagato, anche ripetute ogni mese. Quando arriva il movimento vero (stesso importo, entro 10 giorni) prende il suo posto.
+  - *Ricorrenti:* l'affitto pagato a turno è una serie sola, e nel saldo previsto pesa per la parte che paghi tu (le ultime tre tutte dell'altra persona: zero). Una serie che si è fermata si può segnare "La paga un'altra persona".
 - **Google Foto:** Google non permette più alle app di leggere la libreria, quindi le foto non si caricano da sole. A ogni viaggio si collega il link di un album; senza album il pulsante "Cerca le foto" apre Google Foto sul mese del viaggio.
   - Casa e Viaggi seguono il periodo scelto: la tua quota delle spese divise, chiunque le abbia pagate, più quello che hai pagato solo tu dal conto. I pagamenti fatti nei giorni di un viaggio e categorizzati "Viaggi" finiscono in quel viaggio.
   - Nei totali ogni spesa divisa conta per la tua quota: al movimento del conto si aggiunge una rettifica pari al tuo saldo in quella spesa (pagato meno quota), e i pareggi trovati sul conto non contano. Le rettifiche valgono solo nei mesi con movimenti e si vedono in Movimenti filtrando per categoria. La spunta "Nei totali conta la mia quota" le spegne.
@@ -137,6 +143,14 @@ Un dato nuovo da sincronizzare si aggiunge in `pack` e `unpack` (`js/sync.js`). 
 - *Tutto Drive* (`drive` o `drive.readonly`), per chi aveva già una cartella prima della v31 o lo accende in Impostazioni → Google Drive → "Metto i PDF su Drive a mano". Google mostra l'avviso, e finché l'app non è verificata possono darlo al massimo 100 persone.
 
 La scelta è nei dati sincronizzati (`access`), quindi vale su tutti i dispositivi.
+
+## Spese in coppia tra due account
+
+Ognuno resta nel suo account. Chi invita crea nel suo Drive un solo file, `Finanze, spese in coppia.json`, condiviso in scrittura con l'indirizzo dell'altra persona e con nessun altro. Ognuno riscrive soltanto la sua parte, ricavata dai suoi movimenti (`myPart` in `js/couple.js`): quindi non ci sono conflitti da risolvere. Le scelte private (cosa dividere) stanno nei dati sincronizzati, in `meta.couple`.
+
+- **Cosa c'è nel file:** data, descrizione breve senza IBAN e numeri lunghi, categoria e importo delle spese dei luoghi in comune, i bonifici tra i due, i nomi e la data dell'ultimo movimento. Nient'altro.
+- **L'invito** è un link dell'app con l'ID del file: lo manda la persona. Da solo non apre niente, serve l'account invitato.
+- **Prima apertura:** con il permesso `drive.file` l'app non vede un file creato da un altro account, anche se è condiviso, finché la persona non lo sceglie nella finestra di Google (Google Picker). Succede una volta. Nella console va abilitata la "Google Picker API": Libreria → Google Picker API → Abilita. La chiave API è facoltativa (`PICKER_KEY` in `js/config.js`). Chi ha dato l'accesso a tutto Drive non vede questo passaggio.
 
 ## Google Drive
 
