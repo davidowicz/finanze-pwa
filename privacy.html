@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Privacy e condizioni, Finanze</title>
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="css/app.css">
+  <style>
+    .page { max-width: 680px; margin: 0 auto; padding: 24px 20px 48px; display: flex; flex-direction: column; gap: 12px; }
+    .page h1 { font-size: 28px; } .page h2 { font-size: 18px; margin-top: 12px; } .page p, .page li { font-size: 16px; line-height: 1.5; } .page ul { margin: 0; padding-left: 20px; }
+  </style>
+</head>
+<body>
+  <div class="page">
+    <a class="link" href="./">Torna all'app</a>
+    <h1>Privacy e condizioni</h1>
+    <p class="muted">Aggiornate il 1 gennaio 2027.</p>
+    <p>Finanze legge gli estratti conto e gli altri documenti che carichi tu, e mostra entrate, spese, risparmi e investimenti. Non si collega alla tua banca e non ti chiede le sue password.</p>
+
+    <h2>Dove stanno i tuoi dati</h2>
+    <p>Sul dispositivo che usi e nel tuo Google Drive. L'app non ha un suo server: chi la pubblica non riceve, non vede e non può recuperare i tuoi dati. Non ci sono pubblicità né strumenti di statistica.</p>
+
+    <h2>Cosa usa del tuo account Google</h2>
+    <ul>
+      <li><strong>I file creati dall'app</strong> (permesso drive.file): per salvare i tuoi documenti in una cartella del tuo Drive e rileggerli. Non dà accesso agli altri file.</li>
+      <li><strong>Lo spazio nascosto dell'app nel tuo Drive</strong> (permesso drive.appdata): per ritrovare movimenti, categorie e impostazioni su ogni tuo dispositivo.</li>
+      <li><strong>Il tuo indirizzo email</strong>: per ricordare con quale account hai fatto l'accesso. Resta nei tuoi dati.</li>
+      <li><strong>Tutto il tuo Drive</strong> (permessi drive.readonly e drive): solo se lo attivi tu in Impostazioni, per leggere e riordinare i PDF che metti a mano nella cartella dei documenti.</li>
+    </ul>
+    <p>Questi dati servono solo a far funzionare l'app per te. Non vengono venduti, condivisi con altri, usati per pubblicità o per addestrare modelli di intelligenza artificiale. L'uso delle informazioni ricevute dalle API di Google rispetta la <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, compresi i requisiti di uso limitato (Limited Use).</p>
+
+    <h2>Chi altro è coinvolto</h2>
+    <p>Google, per l'accesso e per Drive. GitHub, che ospita le pagine dell'app e, come ogni servizio web, può registrare l'indirizzo IP di chi le apre. I tuoi documenti non passano da GitHub.</p>
+
+    <h2>Come cancellare tutto</h2>
+    <ul>
+      <li>Da un dispositivo: Impostazioni, Dati presenti, “Cancella tutti i dati”.</li>
+      <li>Da Drive: elimina la cartella dei documenti; poi, sul sito di Google Drive, Impostazioni, Gestisci app, Finanze, elimina i dati nascosti e scollega l'app.</li>
+      <li>I permessi si tolgono anche da <a href="https://myaccount.google.com/connections">myaccount.google.com/connections</a>.</li>
+    </ul>
+
+    <h2 id="condizioni">Condizioni d'uso</h2>
+    <p>L'app è gratuita e offerta così com'è, senza garanzie. I calcoli sono stime ricavate dai documenti che carichi: non sono consulenza finanziaria o fiscale. Per le decisioni importanti fanno fede i documenti della tua banca.</p>
+
+    <h2>Contatti</h2>
+    <p>Per domande o segnalazioni: <a href="https://github.com/davidowicz/finanze-pwa/issues">github.com/davidowicz/finanze-pwa/issues</a>. È una pagina pubblica: non scriverci dati personali.</p>
+  </div>
+</body>
+</html>

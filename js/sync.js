@@ -38,7 +38,7 @@ export function pack({ tx, rules, phases, meta }) {
   };
   for (const k of MAPS) data[k] = meta[k] || {};
   for (const m of MARKS) for (const [id, v] of Object.entries(d[m] || {})) data.marks[`${m}/${id}`] = v;
-  const set = { ui: Object.keys(meta.ui || {}).length ? meta.ui : undefined, historyCutoff: meta.historyCutoff || undefined, folder: d.folder || undefined, sort: d.sort, lastSync: d.lastSync || undefined,
+  const set = { ui: Object.keys(meta.ui || {}).length ? meta.ui : undefined, historyCutoff: meta.historyCutoff || undefined, folder: d.folder || undefined, access: d.access, sort: d.sort, lastSync: d.lastSync || undefined,
     me: sw.me || undefined, count: sw.groups?.length ? sw.count !== false : undefined };
   for (const [k, v] of Object.entries(set)) if (v !== undefined) data.settings[k] = v;
   return JSON.parse(JSON.stringify(data)); // copia, senza campi undefined
@@ -53,7 +53,7 @@ export function unpack(data, local) {
     return o && o.categorySource !== 'manual' ? { ...t, category: o.category ?? null, categorySource: o.categorySource || 'none' } : { ...t, category: null, categorySource: 'none' };
   });
   const drive = { clientId: '', ...(local.meta.drive || {}), folder: s.folder || '', lastSync: s.lastSync || null };
-  if (s.sort === undefined) delete drive.sort; else drive.sort = s.sort;
+  for (const k of ['sort', 'access']) if (s[k] === undefined) delete drive[k]; else drive[k] = s[k];
   for (const m of MARKS) drive[m] = {};
   for (const [k, v] of Object.entries(data.marks)) { const i = k.indexOf('/'); if (drive[k.slice(0, i)]) drive[k.slice(0, i)][k.slice(i + 1)] = v; }
   const meta = { customCategories: Object.values(data.categories), splitwise: { me: s.me || '', count: s.count !== false, groups: Object.values(data.groups) }, ui: s.ui || {}, historyCutoff: s.historyCutoff || null, drive };

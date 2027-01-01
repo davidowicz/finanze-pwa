@@ -20,6 +20,8 @@ I dati stanno sui tuoi dispositivi (IndexedDB) e nel tuo Google Drive, che li ti
 | `js/charts.js` | Grafici SVG scritti a mano |
 | `js/db.js` | Archivio IndexedDB |
 | `js/sync.js` | Unione dei dati tra dispositivi (solo logica: niente rete né schermate) |
+| `js/banks.js` | Banche conosciute e, per chi comincia, come scaricare gli estratti conto (`steps`) |
+| `privacy.html` | Informativa privacy e condizioni: Google la chiede per pubblicare l'accesso |
 | `js/config.js` | ID client Google dell'app, uguale per tutti gli utenti |
 | `js/payslip.js` | Buste paga: riconoscimento, mese e nome del file, importi (cedolini Zucchetti, Cineca e a caselle), certificazioni uniche, confronto con il conto |
 | `js/sorting.js` | Decide quali PDF su Drive spostare o rinominare quando sincronizzi |
@@ -79,6 +81,7 @@ Per aggiungere una sezione: una riga in `SECTIONS` (`js/app.js`) con nome, doman
 ## Uso
 
 - **Estratti conto:** Documenti → "Carica documenti" → scegli uno o più file, anche tutti quelli della cartella su Google Drive (il selettore di file di Android mostra Drive); sul computer puoi trascinarli. Lo stesso pulsante accetta PDF, Excel di Intesa, CSV di Splitwise e backup. Quelli già importati vengono saltati. Ogni estratto viene controllato: saldo iniziale + movimenti deve dare il saldo finale, altrimenti non viene importato. In "Da controllare" l'app segnala gli estratti mancanti tra uno e l'altro.
+- **Condividi verso Finanze:** su Android, con l'app installata, dal PDF aperto nell'app della banca o in Files tocchi Condividi e scegli Finanze: lo legge subito (`share_target` nel manifest, `keepShared` in `sw.js`).
 - **Regole e fasi iniziali:** Documenti → "Carica documenti" → `regole-e-fasi.json`. Una volta sola: poi arrivano da Drive su ogni dispositivo.
 - **Mesi non ancora in un estratto conto (facoltativo):** app Intesa → Conti → Vai alla sezione → conto → Visualizza tutti → imbuto → Scarica PDF / Excel → Excel, poi "Carica documenti". Quando arriva l'estratto conto dello stesso periodo, i movimenti già presenti dall'Excel vengono riconosciuti (stesso importo, date entro 4 giorni) e non raddoppiano.
 - **Categorie:** i movimenti nuovi vengono classificati da regole. Quelli sconosciuti finiscono in "Da sistemare": l'app propone la categoria che hai dato a movimenti con le stesse parole, la confermi con un tocco e, se vuoi, vale anche la prossima volta.
@@ -115,7 +118,14 @@ Google Drive fa da archivio comune: nessun server. Ogni dispositivo ha la sua co
 
 Un dato nuovo da sincronizzare si aggiunge in `pack` e `unpack` (`js/sync.js`). Se cambia il significato di quelli esistenti va alzato `STATE_VERSION`: le versioni vecchie dell'app smettono di scrivere finché non si aggiornano.
 
-**Utenti nuovi.** Chi apre l'app vuota vede solo "Accedi con Google"; poi l'app crea (o riusa) la cartella `finanze` nel suo Drive. L'ID client è già nel codice: nessuno deve inserire niente. Finché il progetto Google è in "Testing" possono entrare solo gli account elencati tra gli utenti di test, al massimo 100; per aprirla a tutti serve la verifica di Google, che per l'accesso completo a Drive (scope `drive`) è impegnativa. Lo spazio nascosto (`drive.appdata`) non la richiede.
+**Utenti nuovi.** Chi apre l'app vuota vede una schermata con il solo "Accedi con Google"; poi l'app crea la cartella `finanze` nel suo Drive, mostra come scaricare gli estratti conto e, quando li carica, li salva da sola su Drive.
+
+**Due livelli di permesso** (`wholeDrive` in `js/app.js`, `authorize` in `js/drive.js`):
+
+- *Solo i file dell'app* (`drive.file` + `drive.appdata`), per chi comincia. Google non li considera sensibili: con il progetto pubblicato non servono verifica né utenti di test, e non compare l'avviso "app non verificata". L'app non vede i PDF messi a mano su Drive.
+- *Tutto Drive* (`drive` o `drive.readonly`), per chi aveva già una cartella prima della v31 o lo accende in Impostazioni → Google Drive → "Metto i PDF su Drive a mano". Google mostra l'avviso, e finché l'app non è verificata possono darlo al massimo 100 persone.
+
+La scelta è nei dati sincronizzati (`access`), quindi vale su tutti i dispositivi.
 
 ## Google Drive
 
@@ -123,7 +133,7 @@ La PWA legge da sola la cartella Drive degli estratti conto: un tocco su Sincron
 
 1. Vai su https://console.cloud.google.com e crea un progetto, per esempio "Finanze PWA".
 2. API e servizi → Libreria → cerca "Google Drive API" → Abilita.
-3. Google Auth Platform (schermata di consenso OAuth): pubblico "Esterno", stato "Testing", aggiungi il tuo account Gmail tra gli utenti di test. Come scope aggiungi `https://www.googleapis.com/auth/drive`, `https://www.googleapis.com/auth/drive.readonly` e `https://www.googleapis.com/auth/drive.appdata` (lo spazio nascosto con i dati dell'app).
+3. Google Auth Platform: in Branding metti come home page `https://davidowicz.github.io/finanze-pwa/`, come privacy policy `https://davidowicz.github.io/finanze-pwa/privacy.html` e come termini `https://davidowicz.github.io/finanze-pwa/privacy.html#condizioni`. In Pubblico scegli "Esterno" e poi "Pubblica app": in "Testing" entrano solo gli utenti di test, tutti vedono un avviso e il permesso scade ogni 7 giorni. In Accesso ai dati aggiungi gli scope `https://www.googleapis.com/auth/drive.file`, `https://www.googleapis.com/auth/drive`, `https://www.googleapis.com/auth/drive.readonly` e `https://www.googleapis.com/auth/drive.appdata` (lo spazio nascosto con i dati dell'app).
 4. Credenziali → Crea credenziali → ID client OAuth → tipo "Applicazione web". In "Origini JavaScript autorizzate" metti `https://davidowicz.github.io` e, per le prove sul PC, `http://localhost:8000`.
 5. Copia l'ID client (finisce con `.apps.googleusercontent.com`) in `js/config.js`. Identifica l'app, non una persona: è uno solo per tutti gli utenti, è pubblico e non può stare su Drive, perché serve proprio per accedere a Drive.
 6. Apri l'app e tocca "Accedi con Google".
@@ -137,7 +147,7 @@ La cartella può avere sottocartelle (es. `finanze/estratti conto`, `finanze/inv
 - I doppioni e i PDF non riconosciuti restano dove sono. Niente viene cancellato.
 - Il riordino chiede a Google il permesso di scrittura (scope `https://www.googleapis.com/auth/drive`). Per tornare alla sola lettura togli la spunta "Riordina i file quando sincronizzo".
 
-Cose da sapere: Google mostra l'avviso "app non verificata" (Avanzate → Vai a Finanze PWA), perché l'app accede a Drive e non è pubblicata. Con il progetto in stato Testing l'autorizzazione scade ogni 7 giorni e va ridata con un tocco. L'accesso dura un'ora per volta, vale anche se chiudi e riapri l'app e resta solo nel browser (non nel backup). Dopo la prima volta l'app ricorda l'account e Google non chiede più quale usare.
+Cose da sapere: con l'accesso a tutto Drive Google mostra l'avviso "app non verificata" (Avanzate → Vai a Finanze PWA). L'accesso dura un'ora per volta, vale anche se chiudi e riapri l'app e resta solo nel browser (non nel backup). Dopo la prima volta l'app ricorda l'account e Google non chiede più quale usare.
 
 ## Modificare il codice
 

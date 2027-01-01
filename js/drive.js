@@ -1,13 +1,15 @@
 // Sincronizzazione con una cartella di Google Drive: elenca i PDF della cartella e scarica quelli nuovi.
 // Serve un "ID client OAuth" di un tuo progetto Google Cloud (vedi README): il token resta nel browser
-// (IndexedDB, mai nel backup) e dura circa un'ora; i file vengono letti solo in lettura (scope drive.readonly).
+// (IndexedDB, mai nel backup) e dura circa un'ora.
 import * as db from './db.js';
 
 const GIS_SRC = 'https://accounts.google.com/gsi/client';
-// Lettura: solo lettura. Scrittura (salvare i PDF nelle cartelle giuste): accesso completo a Drive, chiesto
-// quando tocchi "Salva su Drive" o quando Sincronizza deve riordinare i file. Con drive.file non si può scrivere nelle cartelle create da te.
-const SCOPE = 'https://www.googleapis.com/auth/drive.readonly';
-const SCOPE_WRITE = 'https://www.googleapis.com/auth/drive';
+// Tre livelli di permesso sui documenti:
+// 0 (FILES) solo i file e le cartelle creati dall'app: è quello di chi comincia. Per Google non è un permesso sensibile, quindi
+//   niente avviso "app non verificata" e niente verifica. L'app non vede i PDF messi a mano su Drive.
+// 1 (READ) lettura di tutto Drive, 2 (ALL) anche scrittura: servono a chi mette i PDF a mano nella cartella e li fa riordinare.
+export const FILES = 0, READ = 1, ALL = 2;
+const SCOPES = ['https://www.googleapis.com/auth/drive.file', 'https://www.googleapis.com/auth/drive.readonly', 'https://www.googleapis.com/auth/drive'];
 // Cartella nascosta dell'app nel Drive della persona: ci stanno i dati comuni ai suoi dispositivi, non i suoi documenti.
 const SCOPE_APP = 'https://www.googleapis.com/auth/drive.appdata';
 const API = 'https://www.googleapis.com/drive/v3';
@@ -15,7 +17,7 @@ const UPLOAD = 'https://www.googleapis.com/upload/drive/v3';
 const FOLDER = 'application/vnd.google-apps.folder';
 
 let gisPromise;
-function loadGis() {
+export function loadGis() {
   if (window.google?.accounts?.oauth2) return Promise.resolve();
   if (!gisPromise) {
     gisPromise = new Promise((resolve, reject) => {
@@ -37,8 +39,12 @@ export function folderIdFrom(input) {
   return /^[A-Za-z0-9_-]{10,}$/.test(s) ? s : null;
 }
 
-let token = null; // { access_token, expiresAt, write, app, clientId, account }
-export const hasValidToken = (write = false) => !!token && !!token.app && Date.now() < token.expiresAt - 60000 && (!write || token.write);
+let token = null; // { access_token, expiresAt, level, app, clientId, account }
+export const hasValidToken = (level = FILES) => !!token && !!token.app && Date.now() < token.expiresAt - 60000 && (token.level ?? (token.write ? ALL : READ)) >= level; // write: fino alla v30
+
+// Errore dell'accesso, con un codice: chiusa, bloccata, rifiutato, caselle.
+const authError = (code, text) => Object.assign(new Error(text), { code });
+const WINDOW_ERRORS = { popup_closed: ['chiusa', 'la finestra di Google è stata chiusa prima di finire.'], popup_failed_to_open: ['bloccata', 'il browser ha bloccato la finestra di Google. Consenti i popup per questo sito e riprova.'] };
 
 // Il permesso ancora valido, senza aprire finestre; null se va richiesto.
 export async function currentToken(clientId) {
@@ -50,24 +56,25 @@ export async function forgetToken() { token = null; await db.setMeta('driveToken
 
 // Va chiamata da un tocco dell'utente: può aprire la finestra di Google. Il permesso già dato vale anche dopo aver
 // riaperto l'app, finché non scade. hint = email dell'account già usato: Google non chiede quale scegliere.
-export async function authorize(clientId, { write = false, hint = '' } = {}) {
+export async function authorize(clientId, { level = FILES, hint = '' } = {}) {
   if (!token) token = await db.getMeta('driveToken', null);
-  if (token?.clientId === clientId && hasValidToken(write)) return token.access_token;
+  if (token?.clientId === clientId && hasValidToken(level)) return token.access_token;
   await loadGis();
   return new Promise((resolve, reject) => {
     const client = window.google.accounts.oauth2.initTokenClient({
       client_id: clientId,
-      scope: `${write ? SCOPE_WRITE : SCOPE} ${SCOPE_APP}`,
+      scope: `${SCOPES[level]} ${SCOPE_APP}`,
       ...(hint ? { login_hint: hint } : {}),
       callback: (resp) => {
-        if (resp.error) { reject(new Error(resp.error_description || resp.error)); return; }
+        if (resp.error) { reject(resp.error === 'access_denied' ? authError('rifiutato', 'permesso non dato.') : new Error(resp.error_description || resp.error)); return; }
+        // Google aggiunge i permessi già dati in passato: può essercene più di quanto chiesto. Le caselle si possono lasciare vuote.
         const granted = String(resp.scope || '').split(' ');
-        if (write && !granted.includes(SCOPE_WRITE)) { reject(new Error('Serve il permesso di scrittura su Drive: riprova e spunta l\'accesso a Drive.')); return; }
-        if (!granted.includes(SCOPE_APP)) { reject(new Error('Serve anche il permesso sui dati dell\'app in Drive: riprova e spunta tutte le voci.')); return; }
-        token = { app: true, access_token: resp.access_token, expiresAt: Date.now() + (Number(resp.expires_in) || 3600) * 1000, write: granted.includes(SCOPE_WRITE), clientId };
+        const got = [ALL, READ, FILES].find((l) => granted.includes(SCOPES[l])) ?? -1;
+        if (got < level || !granted.includes(SCOPE_APP)) { reject(authError('caselle', 'mancano dei permessi: riprova e spunta tutte le caselle.')); return; }
+        token = { app: true, access_token: resp.access_token, expiresAt: Date.now() + (Number(resp.expires_in) || 3600) * 1000, level: got, clientId };
         db.setMeta('driveToken', token).catch(() => {}).then(() => resolve(token.access_token));
       },
-      error_callback: (err) => reject(new Error(err?.message || err?.type || 'Accesso Google annullato')),
+      error_callback: (err) => reject(WINDOW_ERRORS[err?.type] ? authError(...WINDOW_ERRORS[err.type]) : new Error(err?.message || err?.type || 'Accesso Google annullato')),
     });
     client.requestAccessToken({ prompt: hint ? '' : 'select_account' });
   });
@@ -175,6 +182,13 @@ export async function ensureFolder(rootId, path, accessToken, cache = new Map())
     id = next;
   }
   return id;
+}
+
+// La cartella c'è ancora e l'app la vede? (può essere stata cancellata, o messa nel cestino)
+export async function folderExists(id, accessToken) {
+  const res = await fetch(`${API}/files/${encodeURIComponent(id)}?fields=trashed&supportsAllDrives=true`, { headers: { Authorization: `Bearer ${accessToken}` } });
+  if (res.status === 404) return false;
+  return !res.ok || !(await res.json()).trashed; // con un errore diverso non si crea una cartella doppia
 }
 
 // File PDF già presenti in una cartella (nome e dimensione), per non caricare doppioni.
