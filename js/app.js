@@ -58,7 +58,6 @@ async function load() {
   state.rules.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
   state.meta = {
     imports: await db.getMeta('imports', []),
-    lastBackup: await db.getMeta('lastBackup', null),
     historyCutoff: await db.getMeta('historyCutoff', null),
     statements: await db.getMeta('statements', {}),
     drive: await db.getMeta('drive', { clientId: '', folder: '', files: {}, lastSync: null }),
@@ -628,7 +627,7 @@ function renderDocs(main) {
   const cfg = state.meta.drive, folderId = drive.folderIdFrom(cfg.folder), wide = isWide();
   main.append(header('Documenti', { period: false, actions: [h('button', { class: 'btn primary round', title: 'Cerca documenti nuovi su Drive', onclick: syncNow }, icon('sync', 18), 'Sincronizza')] }));
   const drop = h('section', { class: 'drop' },
-    h('div', { class: 'drop-text' }, h('h2', {}, 'Trascina qui i tuoi documenti'), h('p', { class: 'muted' }, `PDF di Intesa, buste paga, rendiconti, gruppi di Splitwise, backup: l'app capisce cosa sono${folderId ? ' e può metterli nella cartella giusta su Drive' : ''}.`)),
+    h('div', { class: 'drop-text' }, h('h2', {}, 'Trascina qui i tuoi documenti'), h('p', { class: 'muted' }, `PDF di Intesa, buste paga, rendiconti, gruppi di Splitwise, regole e copie dei dati: l'app capisce cosa sono${folderId ? ' e può metterli nella cartella giusta su Drive' : ''}.`)),
     uploadButton());
   const over = (on) => (e) => { e.preventDefault(); drop.classList.toggle('over', on); };
   drop.addEventListener('dragover', over(true)); drop.addEventListener('dragleave', over(false));
@@ -1325,7 +1324,6 @@ const WHERE = () => (state.meta.sync.account ? 'I dati stanno su questo disposit
 function renderSettings(main) {
   main.append(header('Impostazioni', { back: 'home', period: false }));
   const cfg = state.meta.drive, sw = state.meta.splitwise, nt = state.meta.notify || {};
-  const days = state.meta.lastBackup ? Math.floor((Date.now() - Date.parse(state.meta.lastBackup)) / 86400000) : null;
   const b = dataBounds(state.txs), alerts = upcoming().filter((d) => prefOf(d.series).on).length;
   const group = (id, ic, name, sub, late, body) => {
     const box = h('details', { class: 'card setting', id, open: state.open.has(id) }, h('summary', { class: 'row' }, tile(ic, late ? 'warn' : 'grey'), h('span', { class: 'row-main' }, h('span', { class: 'row-name' }, name), h('span', { class: `row-sub ${late ? 'warn' : ''}` }, sub))), h('div', { class: 'setting-body' }, ...body));
@@ -1336,7 +1334,6 @@ function renderSettings(main) {
     group('drive', 'folder', 'Google Drive', state.meta.sync.account && cfg.folder ? (cfg.lastSync ? `Sincronizzato il ${fmtDate(cfg.lastSync.slice(0, 10))}` : 'Mai sincronizzato') : 'Non collegato', false, driveSettings()),
     group('splitwise', 'users', 'Splitwise', sw.groups.length ? (sw.me ? plural(sw.groups.length, 'gruppo', 'gruppi') : 'Scegli il tuo nome') : 'Nessun gruppo', sw.groups.length && !sw.me, splitwiseSettings()),
     group('notifiche', 'bell', 'Notifiche', alerts ? `${plural(alerts, 'avviso attivo', 'avvisi attivi')}${nt.enabled ? '' : ', solo nella Home'}` : 'Nessun avviso attivo', false, notifySettings()),
-    group('backup', 'shield', 'Backup', days == null ? 'Mai fatto' : days === 0 ? 'Fatto oggi' : `Ultimo: ${plural(days, 'giorno', 'giorni')} fa`, !state.meta.sync.account && state.txs.length > 0 && (days == null || days > 35), backupSettings()),
   ];
   const right = [
     group('sezioni-accese', 'grid', 'Sezioni', `${activeSections().length} accese su ${SECTIONS.length}`, false, [h('p', { class: 'muted small' }, 'Scegli quali vedere e in che ordine.'), h('div', { class: 'btn-row' }, h('button', { class: 'btn soft', onclick: () => { go('sezioni'); state.sorting = true; render(); } }, 'Scegli e riordina'))]),
@@ -1348,12 +1345,12 @@ function renderSettings(main) {
   main.append(h('div', { class: 'cols c11 settings' }, h('div', { class: 'stack' }, ...left), h('div', { class: 'stack' }, ...right)), version);
 }
 
-function backupSettings() {
-  const file = h('input', { type: 'file', accept: '.json,application/json', hidden: true });
-  file.addEventListener('change', async () => { const f = file.files[0]; file.value = ''; if (f) await working(() => importJson(f)); });
-  return [h('p', { class: 'muted small' }, state.meta.sync.account ? 'I dati sono già su Google Drive e su ogni dispositivo con cui accedi. Il backup è una copia in più, da tenere dove vuoi. Importarlo più volte non crea doppioni.' : 'I dati vivono solo in questo browser: collega Google Drive, oppure esporta un backup. Importarlo più volte non crea doppioni.'),
-    h('div', { class: 'btn-row' }, h('button', { class: 'btn primary', onclick: exportBackup, disabled: !state.txs.length }, 'Esporta backup'), h('button', { class: 'btn soft', onclick: () => file.click() }, 'Importa backup o regole'), file),
-    state.meta.beforeSync ? h('p', { class: 'muted small' }, `Prima della prima sincronizzazione, il ${fmtDate(state.meta.beforeSync.slice(0, 10))}, questo dispositivo ha messo da parte i suoi dati. `, link('Scarica quella copia', async () => { await shareFile(await db.getMeta('beforeSync'), `finanze-prima-della-sincronizzazione-${state.meta.beforeSync.slice(0, 10)}.json`); })) : null];
+// Con Drive i dati sono già al sicuro: la copia serve solo a chi vuole tenerne una fuori. Si ricarica da "Carica documenti".
+function copySettings() {
+  return [h('h3', { class: 'subhead' }, 'Copia dei dati'),
+    h('p', { class: 'muted small' }, `${state.meta.sync.account ? 'Facoltativa: i dati sono già su Google Drive.' : 'I dati sono solo in questo browser: sincronizza con Google Drive, oppure scarica una copia.'} Per rimetterla nell'app usa “Carica documenti”.`),
+    h('div', { class: 'btn-row' }, h('button', { class: 'btn soft', onclick: exportBackup, disabled: !state.txs.length }, 'Scarica una copia')),
+    state.meta.beforeSync ? h('p', { class: 'muted small' }, `C'è anche quella messa da parte prima della prima sincronizzazione, il ${fmtDate(state.meta.beforeSync.slice(0, 10))}. `, link('Scaricala', async () => { await shareFile(await db.getMeta('beforeSync'), `finanze-prima-della-sincronizzazione-${state.meta.beforeSync.slice(0, 10)}.json`); })) : null];
 }
 
 function notifySettings() {
@@ -1382,7 +1379,8 @@ function dataSettings(b) {
     state.meta.imports.length ? h('details', {}, h('summary', {}, 'Ultimi caricamenti'), h('div', { class: 'table-wrap' }, h('table', { class: 'table compact' },
       h('thead', {}, h('tr', {}, h('th', {}, 'Quando'), h('th', {}, 'File'), h('th', { class: 'num' }, 'Nuovi'), h('th', { class: 'num' }, 'Doppioni'))),
       h('tbody', {}, ...state.meta.imports.slice(-10).reverse().map((i) => h('tr', {}, h('td', {}, fmtDate(i.at.slice(0, 10))), h('td', { class: 'wrap' }, i.file), h('td', { class: 'num' }, String(i.added)), h('td', { class: 'num' }, String(i.duplicates)))))))) : null,
-    h('h3', { class: 'subhead' }, 'Cancella tutto'), h('p', { class: 'muted small' }, state.meta.sync.account ? `Toglie i dati da questo dispositivo. ${state.meta.sync.dirty ? 'Sincronizza prima: ci sono modifiche non ancora su Drive. ' : ''}La copia su Google Drive resta: accedendo di nuovo ritrovi tutto.` : 'Toglie movimenti, regole e fasi da questo dispositivo. Esporta prima un backup.'),
+    ...copySettings(),
+    h('h3', { class: 'subhead' }, 'Cancella tutto'), h('p', { class: 'muted small' }, state.meta.sync.account ? `Toglie i dati da questo dispositivo. ${state.meta.sync.dirty ? 'Sincronizza prima: ci sono modifiche non ancora su Drive. ' : ''}La copia su Google Drive resta: accedendo di nuovo ritrovi tutto.` : 'Toglie movimenti, regole e fasi da questo dispositivo. Scarica prima una copia.'),
     h('div', { class: 'btn-row' }, h('button', { class: 'btn danger', onclick: async () => {
       if (!confirm('Cancellare tutti i dati da questo dispositivo?')) return;
       for (const s of ['meta', 'tx', 'rules', 'phases']) await db.clear(s); // prima meta: senza base la sincronizzazione non cancella niente su Drive
@@ -2302,9 +2300,7 @@ async function shareFile(data, name) {
 async function exportBackup() {
   const data = backupOf({ tx: state.txs, rules: state.rules, phases: state.phases, meta: { ...state.meta, customCategories: customCategories() } });
   if (!await shareFile(data, `finanze-backup-${new Date().toISOString().slice(0, 10)}.json`)) return;
-  state.meta.lastBackup = new Date().toISOString();
-  await db.setMeta('lastBackup', state.meta.lastBackup);
-  toast('Backup pronto.');
+  toast('Copia pronta.');
   render();
 }
 
