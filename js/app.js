@@ -22,6 +22,7 @@ const dueDocs = () => expectedDocs().filter((d) => prefOf(d.series).on !== false
 const proposals = () => [...new Set(expectedDocs().map((d) => d.series))].filter((s) => prefOf(s).on === undefined);
 import { CATEGORIES, UNCATEGORIZED, DEFAULT_RULES, INVEST_CATEGORIES, KIND_LABELS, categorize, categoryKind, matchesRule, addCustomCategories, removeCustomCategory, customCategories } from './categories.js';
 import * as drive from './drive.js';
+import { accessButton, approval, forgetApproval, needsApproval, refreshApproval } from './approval.js';
 import { CLIENT_ID, APP_VERSION, PROJECT_NUMBER, PICKER_KEY } from './config.js';
 import { META_KEYS, STATE_VERSION, pack, unpack, merge, trustedBase, wrap, canon } from './sync.js';
 import { summarize, monthlySeries, phaseStats, dataBounds, GROUPS, monthKey, monthRange, investStats, investCandidates, planName, salaryStats, completeUntil, inPeriod, effDate } from './stats.js';
@@ -427,9 +428,35 @@ function welcome(main) {
       point('list', 'risparmi', 'L\'app fa i conti', 'Entrate, spese per categoria e quanto riesci a mettere da parte.'),
       point('folder', 'investimenti', 'I dati restano tuoi', 'Nel tuo Google Drive, su ogni tuo dispositivo. L\'app vede solo i file che ci salva lei.')),
     IN_APP ? h('p', { class: 'warn small' }, 'Da questa finestra Google non lascia accedere: apri il link in Chrome o Safari, dal menu in alto.') : null,
-    h('div', { class: 'upload' }, h('button', { class: 'btn primary large', onclick: firstAccess }, 'Accedi con Google')),
-    h('p', { class: 'muted small' }, 'Se Google mostra delle caselle, spuntale tutte. Hai già usato l\'app altrove? Con lo stesso account ritrovi tutto.'),
+    locked() ? gate() : [approval() ? h('p', { class: 'callout' }, 'Il tuo accesso è approvato. Ora collega il tuo Google Drive, dove resteranno i tuoi dati. ', link('Usa un altro account', () => { forgetApproval(); render(); })) : null,
+      h('div', { class: 'upload' }, h('button', { class: 'btn primary large', onclick: firstAccess }, approval() ? 'Collega Google Drive' : 'Accedi con Google'))],
+    locked() ? null : h('p', { class: 'muted small' }, 'Se Google mostra delle caselle, spuntale tutte. Hai già usato l\'app altrove? Con lo stesso account ritrovi tutto.'),
     privacyLink()));
+}
+
+// Chi entra per la prima volta aspetta l'ok di chi gestisce l'app (approval.js). Un dispositivo che ha già un account non lo chiede.
+const locked = () => !state.meta.sync.account && needsApproval();
+function gate() {
+  const box = h('div', { class: 'form', 'aria-live': 'polite' });
+  const text = (s, cls = '') => h('p', { class: cls }, s);
+  const problem = (err) => { draw(); box.append(text(err.message || String(err), 'warn small')); };
+  const changed = () => { if (locked()) { draw(); return; } if ($('#dialog').open) closeDialog(); render(); };
+  const again = () => h('button', { class: 'btn soft', type: 'button', onclick: () => { forgetApproval(); draw(); } }, 'Usa un altro account');
+  const look = async () => { try { await refreshApproval(); changed(); } catch (err) { problem(err); } };
+  function draw() {
+    const a = approval();
+    if (a?.status === 'attesa') box.replaceChildren(h('p', { class: 'callout' }, `Richiesta inviata per ${a.email}. Quando chi gestisce l'app la approva, riapri questa pagina e continui da qui.`),
+      h('div', { class: 'btn-row' }, h('button', { class: 'btn primary', type: 'button', onclick: async () => { await look(); if (approval()?.status === 'attesa') toast('Ancora in attesa.'); } }, 'Controlla ora'), again()));
+    else if (a?.status === 'no') box.replaceChildren(text(`La richiesta per ${a.email} non è stata accettata.`, 'callout'), h('div', { class: 'btn-row' }, again()));
+    else {
+      const place = h('div', { class: 'upload' });
+      box.replaceChildren(place, text('L\'accesso è su invito: la prima volta la tua email e il tuo nome arrivano a chi gestisce l\'app, che approva la richiesta. Già approvato? Entri subito.', 'muted small'));
+      requestAnimationFrame(() => accessButton(place, changed, problem));
+    }
+  }
+  draw();
+  if (approval()) look();
+  return box;
 }
 
 // La banca scelta resta tra le impostazioni: la guida si riapre su quella, su ogni dispositivo.
@@ -2054,7 +2081,7 @@ function dataSettings(b) {
     h('div', { class: 'btn-row' }, h('button', { class: 'btn danger', onclick: async () => {
       if (!confirm('Cancellare tutti i dati da questo dispositivo?')) return;
       for (const s of ['meta', 'tx', 'rules', 'phases']) await db.clear(s); // prima meta: senza base la sincronizzazione non cancella niente su Drive
-      await drive.forgetToken(); tabs?.postMessage('tx'); state.period = null; await load(); render(); toast('Dati cancellati.');
+      forgetApproval(); await drive.forgetToken(); tabs?.postMessage('tx'); state.period = null; await load(); render(); toast('Dati cancellati.');
     } }, 'Cancella tutti i dati'))];
 }
 
@@ -2361,6 +2388,13 @@ async function syncOnce(ask) {
     await db.setMeta('drive', state.meta.drive); await drive.forgetToken();
     throw new Error(`questo dispositivo ha i dati di ${info.email}. Per usare ${who.email} cancella prima i dati da questo dispositivo.`);
   }
+  // L'ok vale per un account: nella finestra di Google se ne può scegliere un altro.
+  const ok = info.account ? null : approval();
+  if (ok && ok.email.toLowerCase() !== who.email.toLowerCase()) {
+    state.meta.drive.account = '';
+    await db.setMeta('drive', state.meta.drive); await drive.forgetToken();
+    throw new Error(`l'accesso approvato è per ${ok.email}: nella finestra di Google scegli quell'account.`);
+  }
   for (let i = 0; i < 5; i++) {
     const seen = changes, docs = await drive.readState(tokenValue);
     if (docs.some((d) => d.doc.version > STATE_VERSION)) throw new Error('i dati sono stati salvati da una versione più nuova dell\'app: ricarica la pagina per aggiornarla.');
@@ -2402,6 +2436,7 @@ async function syncOnce(ask) {
 // Accesso con Google e dati allineati. Restituisce false se non è riuscito (il motivo è già sullo schermo).
 async function signIn(onError = (err) => toast(`Drive: ${err.message || err}`)) {
   if (!clientId()) { toast('Manca l\'ID client di Google: incollalo qui sotto.'); toSettings('drive'); return false; }
+  if (locked()) { openSheet('Accesso', gate()); return false; }
   const before = state.txs.length;
   toast('Sincronizzo con Google Drive…');
   try { await syncState({ ask: true }); } catch (err) { onError(err); return false; }
@@ -2459,7 +2494,8 @@ async function takeShared() {
 // Permesso di Google. Dopo la prima volta l'app ricorda quale account hai usato, così Google non lo chiede più.
 async function driveAccess(write) {
   const cfg = state.meta.drive, level = !wholeDrive() ? drive.FILES : write ? drive.ALL : drive.READ;
-  const tokenValue = await drive.authorize(clientId(), { level, hint: cfg.account });
+  if (locked()) { openSheet('Accesso', gate()); throw new Error('prima serve l\'ok di chi gestisce l\'app.'); }
+  const tokenValue = await drive.authorize(clientId(), { level, hint: cfg.account || approval()?.email });
   if (!cfg.account) {
     try { cfg.account = (await drive.account(tokenValue)).email; await db.setMeta('drive', cfg); } catch { /* si riprova la prossima volta */ }
   }

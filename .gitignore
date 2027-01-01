@@ -7,6 +7,7 @@ storico*.json
 *.pdf
 regole*.json
 *.json
+!approvazioni/appsscript.json
 *.json.gz
 *.bundle
 .env*

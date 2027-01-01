@@ -31,6 +31,7 @@ I dati stanno sui tuoi dispositivi (IndexedDB) e nel tuo Google Drive, che li ti
 | `js/compare.js`, `js/tax.js` | Confronto annuo tra lavori; IRPEF e detrazioni per anno |
 | `js/splitwise.js` | Export CSV dei gruppi Splitwise: lettura, abbinamento ai movimenti del conto, quota tua per casa e viaggi |
 | `js/couple.js` | Spese in coppia: cosa si divide, cosa finisce nel file in comune, saldo e pareggi, spese pagate a turno |
+| `js/approval.js`, `approvazioni/` | Richiesta di accesso di chi entra per la prima volta; script (Google Apps Script) che avvisa chi gestisce l'app |
 | `js/drive.js` | Google Drive: accesso, file dei dati dell'app, lettura e riordino della cartella dei documenti |
 | `sw.js`, `manifest.webmanifest`, `icons/` | Installazione come app e funzionamento offline |
 | `vendor/xlsx.full.min.js` | SheetJS 0.18.5 per leggere i file Excel |
@@ -140,12 +141,23 @@ Un dato nuovo da sincronizzare si aggiunge in `pack` e `unpack` (`js/sync.js`). 
 
 **Utenti nuovi.** Chi apre l'app vuota vede una schermata con il solo "Accedi con Google"; poi l'app crea la cartella `finanze` nel suo Drive, chiede la banca, mostra dove scaricare ogni tipo di documento (la stessa guida resta in Documenti → "Dove trovo i documenti") e, quando li carica, li salva da sola su Drive.
 
+**Approvazione.** Se `APPROVAL_URL` in `js/config.js` è compilato, prima di tutto questo la persona fa la richiesta di accesso (vedi "Approvare chi entra").
+
 **Due livelli di permesso** (`wholeDrive` in `js/app.js`, `authorize` in `js/drive.js`):
 
 - *Solo i file dell'app* (`drive.file` + `drive.appdata`), per chi comincia. Google non li considera sensibili: con il progetto pubblicato non servono verifica né utenti di test, e non compare l'avviso "app non verificata". L'app non vede i PDF messi a mano su Drive.
 - *Tutto Drive* (`drive` o `drive.readonly`), per chi aveva già una cartella prima della v31 o lo accende in Impostazioni → Google Drive → "Metto i PDF su Drive a mano". Google mostra l'avviso, e finché l'app non è verificata possono darlo al massimo 100 persone.
 
 La scelta è nei dati sincronizzati (`access`), quindi vale su tutti i dispositivi.
+
+## Approvare chi entra
+
+La prima volta l'app chiede a Google solo chi è la persona (un ID token: email e nome, nessun accesso a Drive) e lo manda allo script in `approvazioni/`, che gira nell'account Google di chi gestisce l'app. Arriva una mail con un link: la pagina ha i pulsanti Approva e Rifiuta, e lo stesso link serve dopo per cambiare idea o cancellare i dati di quella persona. Chi aspetta riapre l'app e continua. L'account che ha installato lo script è approvato da solo.
+
+- **Cosa non fa:** il controllo sta nel browser, perché l'app non ha un server. Chi sa modificare il codice lo salta, ma trova un'app vuota che lavora sul suo Drive. Chi ha già collegato un account su un dispositivo non viene fermato, neanche se poi gli togli l'approvazione.
+- **Dove sono gli indirizzi:** nelle proprietà dello script (Impostazioni progetto → Proprietà script), mai nel repository. Lo script risponde solo alle firme di Google date a questa app e accetta al massimo 20 richieste nuove al giorno.
+
+Per installarlo: su https://script.google.com crea un progetto, incolla `approvazioni/Codice.gs` e `approvazioni/appsscript.json` (in Impostazioni progetto attiva "Mostra il file manifest"), poi Esegui il deployment → Nuovo deployment → App web, eseguita come te e aperta a chiunque. Autorizza i permessi e copia l'indirizzo che finisce con `/exec` in `APPROVAL_URL`. Dopo una modifica allo script usa Gestisci deployment → Modifica → Nuova versione: così l'indirizzo non cambia. Con `APPROVAL_URL` vuoto entra chiunque abbia il link.
 
 ## Spese in coppia tra due account
 

@@ -9,5 +9,9 @@ export const CLIENT_ID = '343378686098-h6pm5qoujhgm9s6t1j61a62748vvnp9p.apps.goo
 export const PROJECT_NUMBER = CLIENT_ID.split('-')[0];
 export const PICKER_KEY = '';
 
+// Indirizzo dello script che chiede l'ok a chi gestisce l'app quando entra una persona nuova (cartella approvazioni/).
+// Vuoto: entra chiunque abbia il link.
+export const APPROVAL_URL = 'https://script.google.com/macros/s/AKfycbzifvuJRCGWbHcBpNPVpfsEUEgOm61IAGjxAXmo5by8JEhuJQ23_L0op2BSeCGO4mgt/exec';
+
 // Versione mostrata in fondo a Impostazioni: va alzata insieme a VERSION in sw.js.
-export const APP_VERSION = 40;
+export const APP_VERSION = 41;
