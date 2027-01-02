@@ -22,8 +22,8 @@ const dueDocs = () => expectedDocs().filter((d) => prefOf(d.series).on !== false
 const proposals = () => [...new Set(expectedDocs().map((d) => d.series))].filter((s) => prefOf(s).on === undefined);
 import { CATEGORIES, UNCATEGORIZED, DEFAULT_RULES, INVEST_CATEGORIES, KIND_LABELS, categorize, categoryKind, matchesRule, addCustomCategories, removeCustomCategory, customCategories } from './categories.js';
 import * as drive from './drive.js';
-import { accessButton, approval, forgetApproval, needsApproval, refreshApproval } from './approval.js';
-import { AREAS, STEPS, allowLog, canLog, errorCode, logChoice, logError, logList, logSteps, startLog } from './log.js';
+import { accessButton, approval, closePanel, forgetApproval, needsApproval, openPanel, panelData, panelPass, refreshApproval } from './approval.js';
+import { AREAS, CODES, STEPS, allowLog, canLog, errorCode, logChoice, logError, logList, logSteps, startLog } from './log.js';
 import { CLIENT_ID, APP_VERSION, PROJECT_NUMBER, PICKER_KEY } from './config.js';
 import { META_KEYS, STATE_VERSION, pack, unpack, merge, trustedBase, wrap, canon } from './sync.js';
 import { summarize, monthlySeries, phaseStats, dataBounds, GROUPS, monthKey, monthRange, investStats, investCandidates, planName, salaryStats, completeUntil, inPeriod, effDate } from './stats.js';
@@ -270,12 +270,12 @@ function moveSection(s, step) {
 
 // ---------- Navigazione ----------
 const CORE = [{ id: 'home', name: 'Home', icon: 'home' }, { id: 'movimenti', name: 'Movimenti', icon: 'list' }, { id: 'sezioni', name: 'Sezioni', icon: 'grid' }, { id: 'documenti', name: 'Documenti', icon: 'doc' }];
-const VIEWS = { home: renderHome, movimenti: renderList, sezioni: renderSections, documenti: renderDocs, impostazioni: renderSettings };
+const VIEWS = { home: renderHome, movimenti: renderList, sezioni: renderSections, documenti: renderDocs, impostazioni: renderSettings, pannello: renderPanel };
 // Indirizzi delle versioni precedenti: scorciatoie, notifiche e start_url del manifest continuano a funzionare.
 const OLD = { overview: 'home', phases: 'risparmi', invest: 'investimenti', list: 'movimenti', data: 'documenti', import: 'documenti', rules: 'impostazioni' };
 const routeOf = (view, arg) => (arg ? `${view}/${encodeURIComponent(arg)}` : view);
 const currentRoute = () => routeOf(state.view, state.arg);
-const depth = (route) => (route === 'home' ? 0 : route.includes('/') ? 3 : ['movimenti', 'sezioni', 'documenti'].includes(route) ? 1 : 2);
+const depth = (route) => (route === 'home' ? 0 : route.includes('/') || route === 'pannello' ? 3 : ['movimenti', 'sezioni', 'documenti'].includes(route) ? 1 : 2);
 const scrolls = new Map();
 
 function parseRoute(text) {
@@ -397,7 +397,7 @@ function render() {
   main.className = `view-${state.view}`;
   document.body.classList.toggle('welcome', isNew() && state.view === 'home'); // solo l'accesso, senza menu
   const section = sectionById(state.view);
-  document.title = section ? `${section.name}, Finanze` : state.view === 'home' ? 'Finanze' : `${CORE.find((c) => c.id === state.view)?.name || 'Impostazioni'}, Finanze`;
+  document.title = section ? `${section.name}, Finanze` : state.view === 'home' ? 'Finanze' : `${CORE.find((c) => c.id === state.view)?.name || (state.view === 'pannello' ? 'Log' : 'Impostazioni')}, Finanze`;
   if (section) {
     if (state.arg && section.id === 'viaggi') renderTrip(main);
     else if (state.arg && section.id === 'coppia') renderPlace(main);
@@ -472,13 +472,45 @@ function logNotice(main) {
     h('p', { class: 'small' }, 'L\'app può dire a chi la gestisce a che punto sei arrivato e quali errori incontri. Mai importi, movimenti, documenti o nomi di file. Cosa è partito lo vedi sempre in Impostazioni.'),
     h('div', { class: 'btn-row' }, h('button', { class: 'btn primary', type: 'button', onclick: () => pick(true) }, 'Va bene'), h('button', { class: 'btn soft', type: 'button', onclick: () => pick(false) }, 'No, grazie'))));
 }
-const LOG_CODES = { prima: 'già fatto prima del registro' };
+const logTime = (t) => { const d = new Date(t); return `${d.toLocaleDateString('it-IT', { day: 'numeric', month: 'short' })}, ${d.toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' })}`; };
 function logSettings() {
   const on = logChoice() === true, list = logList().slice().reverse();
-  const when = (t) => `${new Date(t).toLocaleDateString('it-IT')} ${new Date(t).toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' })}`;
   return [h('div', { class: 'row' }, h('span', { class: 'row-main' }, h('span', { class: 'row-name' }, 'Manda a chi gestisce l\'app')), toggle(on, 'Manda il registro a chi gestisce l\'app', (e) => { allowLog(e.target.checked); render(); })),
     h('p', { class: 'muted small' }, 'Dice a che punto sei arrivato e il codice degli errori, con l\'ora, la versione e se usi telefono o computer. Mai importi, movimenti, documenti o nomi di file. Vale per questo dispositivo. Spegnendolo non parte più niente; per cancellare quello già arrivato scrivi a chi ti ha invitato.'),
-    list.length ? h('div', { class: 'rows' }, ...list.map((e) => h('div', { class: 'row' }, h('span', { class: 'row-main' }, h('span', { class: 'row-name' }, STEPS[e.s] || AREAS[e.s]), h('span', { class: 'row-sub' }, [when(e.t), e.c ? LOG_CODES[e.c] || e.c : '', e.sent ? 'mandato' : 'non ancora mandato'].filter(Boolean).join(', ')))))) : h('p', { class: 'muted small' }, 'Ancora niente.')];
+    list.length ? h('div', { class: 'rows' }, ...list.map((e) => h('div', { class: 'row' }, h('span', { class: 'row-main' }, h('span', { class: 'row-name' }, STEPS[e.s] || AREAS[e.s]), h('span', { class: 'row-sub' }, [logTime(e.t), e.c ? CODES[e.c] || e.c : '', e.sent ? 'mandato' : 'non ancora mandato'].filter(Boolean).join(', ')))))) : h('p', { class: 'muted small' }, 'Ancora niente.')];
+}
+
+// Pannello di chi gestisce l'app: i log di tutte le persone, dal più recente. Chi non la gestisce trova solo il pulsante di Google.
+function renderPanel(main) {
+  const f = (state.panel ||= { who: '', errors: false, people: null });
+  const load = async () => {
+    try { f.people = await panelData(); f.at = Date.now(); f.error = ''; } catch (err) { f.error = err.message || String(err); if (err.code === 'riservato') closePanel(); }
+    if (state.view === 'pannello') render();
+  };
+  main.append(header('Log dell\'app', { back: 'impostazioni', period: false }));
+  const problem = f.error ? h('p', { class: 'warn small' }, f.error) : null;
+  if (!panelPass()) {
+    const place = h('div', { class: 'upload' });
+    main.append(card('', h('p', {}, 'Qui chi gestisce l\'app vede a che punto sono le persone e quali errori incontrano.'), place, problem));
+    onMount(() => accessButton(place, async () => {
+      f.error = '';
+      if (approval() && logChoice() === undefined) allowLog(true);
+      await saveUi({ panel: true }); // gli altri tuoi dispositivi mostrano la voce in Impostazioni
+    }, (err) => { f.error = err.message || String(err); render(); }, openPanel(state.meta.sync.email)));
+    return;
+  }
+  if (!f.people && !f.error) { main.append(h('p', { class: 'muted' }, 'Carico i log…')); load(); return; }
+  const people = f.people || [], again = h('button', { class: 'btn soft', type: 'button', onclick: (e) => { e.currentTarget.disabled = true; load(); } }, 'Aggiorna');
+  const STATUS = { attesa: 'Aspetta la tua risposta alla mail', no: 'Rifiutata' };
+  const stage = (p) => { const ids = Object.keys(STEPS), last = Math.max(...p.log.map((e) => ids.indexOf(e.s)), -1), miss = ids[last + 1]; return STATUS[p.status] || (last < 0 ? 'Approvata, nessun passo arrivato negli ultimi 90 giorni' : miss ? `Manca: ${STEPS[miss].toLowerCase()}` : 'Ha completato tutti i passi'); };
+  const all = people.flatMap((p) => [{ t: Date.parse(p.at), name: 'Richiesta di entrare' }, ...(p.decided ? [{ t: Date.parse(p.decided), name: p.status === 'no' ? 'Richiesta rifiutata' : 'Richiesta approvata' }] : []),
+    ...p.log.map((e) => ({ t: e.t, bad: !!AREAS[e.s], name: STEPS[e.s] || AREAS[e.s] || e.s, text: e.c ? CODES[e.c] || e.c : '', from: `${e.d}, versione ${e.v}` }))].map((e) => ({ ...e, who: p.email }))).sort((a, b) => b.t - a.t);
+  const list = all.filter((e) => (!f.who || e.who === f.who) && (!f.errors || e.bad));
+  const chip = (text, on, act) => h('button', { class: `chip ${on ? 'on' : ''}`, type: 'button', 'aria-pressed': String(on), onclick: () => { act(); render(); } }, text);
+  main.append(card('', title('Persone', again), problem, h('div', { class: 'rows' }, ...people.map((p) => { const n = p.log.filter((e) => AREAS[e.s]).length; return row({ name: p.email, sub: stage(p), value: n ? plural(n, 'errore', 'errori') : '', valueClass: 'warn', onclick: () => { f.who = f.who === p.email ? '' : p.email; render(); } }); }))),
+    card('', title('Log'), h('div', { class: 'chips' }, chip('Tutti', !f.errors, () => { f.errors = false; }), chip('Solo errori', f.errors, () => { f.errors = true; }), f.who ? chip(`${f.who} ✕`, true, () => { f.who = ''; }) : null),
+      list.length ? h('div', { class: 'rows' }, ...list.map((e) => h('div', { class: 'row' }, h('span', { class: 'row-main' }, h('span', { class: `row-name ${e.bad ? 'warn' : ''}` }, e.text && e.bad ? `${e.name}: ${e.text}` : e.name), h('span', { class: 'row-sub' }, [logTime(e.t), e.who, e.from, e.bad ? '' : e.text].filter(Boolean).join(', ')))))) : h('p', { class: 'muted' }, f.errors ? 'Nessun errore.' : 'Ancora niente.')),
+    h('p', { class: 'muted small' }, 'Passi ed errori degli ultimi 90 giorni. Manda i log chi usa la versione 42 o successive e non li ha spenti. Mai importi, documenti o nomi di file. ', link('Esci dal pannello', () => { closePanel(); state.panel = null; saveUi({ panel: false }); })));
 }
 
 // La banca scelta resta tra le impostazioni: la guida si riapre su quella, su ogni dispositivo.
@@ -2062,6 +2094,7 @@ function renderSettings(main) {
     group('dati', 'list', 'Dati presenti', b ? `${state.txs.length.toLocaleString('it-IT')} movimenti dal ${fmtDate(b.min)}` : 'Nessun movimento', false, dataSettings(b)),
     canLog() ? group('registro', 'shield', 'Registro degli accessi', logChoice() ? 'Acceso' : 'Spento', false, logSettings()) : null,
   ];
+  if (panelPass() || state.meta.ui.panel) main.append(notice('Log dell\'app: persone ed errori', () => { state.panel = null; go('pannello'); }));
   const version = h('p', { class: 'source', id: 'app-version' }, `Versione ${APP_VERSION}. ${WHERE()}`);
   main.append(h('div', { class: 'cols c11 settings' }, h('div', { class: 'stack' }, ...left), h('div', { class: 'stack' }, ...right)), version);
 }
@@ -2105,7 +2138,7 @@ function dataSettings(b) {
     h('div', { class: 'btn-row' }, h('button', { class: 'btn danger', onclick: async () => {
       if (!confirm('Cancellare tutti i dati da questo dispositivo?')) return;
       for (const s of ['meta', 'tx', 'rules', 'phases']) await db.clear(s); // prima meta: senza base la sincronizzazione non cancella niente su Drive
-      forgetApproval(); await drive.forgetToken(); tabs?.postMessage('tx'); state.period = null; await load(); render(); toast('Dati cancellati.');
+      forgetApproval(); closePanel(); await drive.forgetToken(); tabs?.postMessage('tx'); state.period = null; await load(); render(); toast('Dati cancellati.');
     } }, 'Cancella tutti i dati'))];
 }
 

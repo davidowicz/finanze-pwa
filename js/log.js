@@ -8,6 +8,9 @@ import { LOG_KEY as KEY, approval, call } from './approval.js';
 
 const DAYS = 90, MAX = 60;
 export const STEPS = { entra: 'Accesso approvato', drive: 'Google Drive collegato', cartella: 'Cartella dei documenti creata', banca: 'Banca scelta', documenti: 'Primo documento letto' };
+export const CODES = { prima: 'già fatto prima del registro', chiusa: 'finestra di Google chiusa prima della fine', bloccata: 'il browser ha bloccato la finestra di Google', rifiutato: 'permesso non dato', caselle: 'caselle dei permessi non spuntate', 'altro-account': 'scelto un account diverso da quello approvato',
+  rete: 'connessione caduta', servizio: 'il servizio delle richieste non rispondeva', pieno: 'troppe richieste in un giorno', accesso: 'Google non ha confermato l\'accesso', password: 'PDF protetto da password', sconosciuto: 'tipo di documento non riconosciuto', totali: 'i totali del documento non tornano', InvalidPDFException: 'file rovinato o che non è un PDF',
+  'http-401': 'permesso di Google scaduto', 'http-403': 'Google ha negato il permesso (403)', 'http-404': 'file non trovato su Drive (404)', 'http-429': 'troppe richieste a Google (429)' };
 export const AREAS = { accesso: 'Richiesta di accesso', collega: 'Collegamento a Drive', lettura: 'Lettura di un documento', salva: 'Salvataggio su Drive', coppia: 'Spese in coppia', app: 'Errore dell\'app' };
 
 // on: true = si manda, false = non si scrive niente, assente = non ha ancora letto l'avviso (si scrive ma resta qui).
