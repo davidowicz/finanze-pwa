@@ -23,6 +23,7 @@ const proposals = () => [...new Set(expectedDocs().map((d) => d.series))].filter
 import { CATEGORIES, UNCATEGORIZED, DEFAULT_RULES, INVEST_CATEGORIES, KIND_LABELS, categorize, categoryKind, matchesRule, addCustomCategories, removeCustomCategory, customCategories } from './categories.js';
 import * as drive from './drive.js';
 import { accessButton, approval, forgetApproval, needsApproval, refreshApproval } from './approval.js';
+import { AREAS, STEPS, allowLog, canLog, errorCode, logChoice, logError, logList, logSteps, startLog } from './log.js';
 import { CLIENT_ID, APP_VERSION, PROJECT_NUMBER, PICKER_KEY } from './config.js';
 import { META_KEYS, STATE_VERSION, pack, unpack, merge, trustedBase, wrap, canon } from './sync.js';
 import { summarize, monthlySeries, phaseStats, dataBounds, GROUPS, monthKey, monthRange, investStats, investCandidates, planName, salaryStats, completeUntil, inPeriod, effDate } from './stats.js';
@@ -402,10 +403,13 @@ function render() {
     else if (state.arg && section.id === 'coppia') renderPlace(main);
     else { main.append(header(section.name, { back: 'sezioni', period: section.period !== false })); if (state.txs.length || ['viaggi', 'coppia'].includes(section.id)) section.draw(main); else emptyState(main); }
   } else VIEWS[state.view](main);
+  logNotice(main);
   // I grafici si disegnano quando i riquadri hanno una larghezza.
   const after = state.after; state.after = null;
   after.forEach((f) => f());
   keepForecast();
+  const m = state.meta;
+  logSteps({ entra: approval()?.status === 'ok', drive: m.sync.account, cartella: m.sync.account && m.drive.folder, banca: m.ui.bank, documenti: state.txs.length || Object.keys(m.portfolio).length || Object.keys(m.payslips).length });
 }
 const onMount = (fn) => (state.after ? state.after.push(fn) : requestAnimationFrame(fn));
 function chart(draw) { const box = h('div', { class: 'chart' }); onMount(() => draw(box)); return box; }
@@ -439,7 +443,7 @@ const locked = () => !state.meta.sync.account && needsApproval();
 function gate() {
   const box = h('div', { class: 'form', 'aria-live': 'polite' });
   const text = (s, cls = '') => h('p', { class: cls }, s);
-  const problem = (err) => { draw(); box.append(text(err.message || String(err), 'warn small')); };
+  const problem = (err) => { logError('accesso', err); draw(); box.append(text(err.message || String(err), 'warn small')); };
   const changed = () => { if (locked()) { draw(); return; } if ($('#dialog').open) closeDialog(); render(); };
   const again = () => h('button', { class: 'btn soft', type: 'button', onclick: () => { forgetApproval(); draw(); } }, 'Usa un altro account');
   const look = async () => { try { await refreshApproval(); changed(); } catch (err) { problem(err); } };
@@ -450,13 +454,31 @@ function gate() {
     else if (a?.status === 'no') box.replaceChildren(text(`La richiesta per ${a.email} non è stata accettata.`, 'callout'), h('div', { class: 'btn-row' }, again()));
     else {
       const place = h('div', { class: 'upload' });
-      box.replaceChildren(place, text('L\'accesso è su invito: la prima volta la tua email e il tuo nome arrivano a chi gestisce l\'app, che approva la richiesta. Già approvato? Entri subito.', 'muted small'));
-      requestAnimationFrame(() => accessButton(place, changed, problem));
+      box.replaceChildren(place, text('L\'accesso è su invito: la prima volta la tua email e il tuo nome arrivano a chi gestisce l\'app, che approva la richiesta. Poi riceve a che punto arrivi e i codici degli errori, mai importi o documenti: puoi spegnerlo in Impostazioni. Già approvato? Entri subito.', 'muted small'));
+      requestAnimationFrame(() => accessButton(place, () => { allowLog(true); changed(); }, problem));
     }
   }
   draw();
   if (approval()) look();
   return box;
+}
+
+// ---------- Registro degli accessi (log.js) ----------
+// Chi è stato approvato prima che il registro esistesse lo scopre qui: finché non risponde non parte niente.
+function logNotice(main) {
+  if (!canLog() || logChoice() !== undefined || locked()) return;
+  const pick = (on) => { allowLog(on); render(); };
+  main.prepend(h('section', { class: 'card', id: 'log-notice' }, h('h2', {}, 'Aiutaci a capire se qualcosa non va'),
+    h('p', { class: 'small' }, 'L\'app può dire a chi la gestisce a che punto sei arrivato e quali errori incontri. Mai importi, movimenti, documenti o nomi di file. Cosa è partito lo vedi sempre in Impostazioni.'),
+    h('div', { class: 'btn-row' }, h('button', { class: 'btn primary', type: 'button', onclick: () => pick(true) }, 'Va bene'), h('button', { class: 'btn soft', type: 'button', onclick: () => pick(false) }, 'No, grazie'))));
+}
+const LOG_CODES = { prima: 'già fatto prima del registro' };
+function logSettings() {
+  const on = logChoice() === true, list = logList().slice().reverse();
+  const when = (t) => `${new Date(t).toLocaleDateString('it-IT')} ${new Date(t).toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' })}`;
+  return [h('div', { class: 'row' }, h('span', { class: 'row-main' }, h('span', { class: 'row-name' }, 'Manda a chi gestisce l\'app')), toggle(on, 'Manda il registro a chi gestisce l\'app', (e) => { allowLog(e.target.checked); render(); })),
+    h('p', { class: 'muted small' }, 'Dice a che punto sei arrivato e il codice degli errori, con l\'ora, la versione e se usi telefono o computer. Mai importi, movimenti, documenti o nomi di file. Vale per questo dispositivo. Spegnendolo non parte più niente; per cancellare quello già arrivato scrivi a chi ti ha invitato.'),
+    list.length ? h('div', { class: 'rows' }, ...list.map((e) => h('div', { class: 'row' }, h('span', { class: 'row-main' }, h('span', { class: 'row-name' }, STEPS[e.s] || AREAS[e.s]), h('span', { class: 'row-sub' }, [when(e.t), e.c ? LOG_CODES[e.c] || e.c : '', e.sent ? 'mandato' : 'non ancora mandato'].filter(Boolean).join(', ')))))) : h('p', { class: 'muted small' }, 'Ancora niente.')];
 }
 
 // La banca scelta resta tra le impostazioni: la guida si riapre su quella, su ogni dispositivo.
@@ -1420,7 +1442,7 @@ async function createInvite(email) {
     await drive.shareWith(file, email, tokenValue);
     await syncState();
     sendInvite();
-  } catch (err) { toast(`Invito non riuscito: ${err.message || err}`); render(); }
+  } catch (err) { logError('coppia', err); toast(`Invito non riuscito: ${err.message || err}`); render(); }
 }
 function sendInvite() {
   const s = state.meta.couple.space, url = inviteLink(s.file), text = `Dividiamo le spese su Finanze: apri il link e accedi con ${s.email}.`;
@@ -1443,10 +1465,10 @@ async function acceptInvite() {
         h('p', { class: 'muted small' }, 'Se non vedi nessun file, hai fatto l\'accesso con un account diverso da quello invitato.'),
         h('button', { class: 'btn primary large', type: 'button', onclick: async () => {
           closeDialog();
-          try { if (await drive.pickShared(id, { project: PROJECT_NUMBER, key: PICKER_KEY }, tokenValue)) await joinCouple(id, tokenValue); } catch (e) { toast(`Invito: ${e.message || e}`); }
+          try { if (await drive.pickShared(id, { project: PROJECT_NUMBER, key: PICKER_KEY }, tokenValue)) await joinCouple(id, tokenValue); } catch (e) { logError('coppia', e); toast(`Invito: ${e.message || e}`); }
         } }, 'Scegli il file')));
     }
-  } catch (err) { toast(`Invito: ${err.message || err}`); }
+  } catch (err) { logError('coppia', err); toast(`Invito: ${err.message || err}`); }
 }
 async function joinCouple(id, tokenValue) {
   const { doc } = await drive.readShared(id, tokenValue), who2 = await drive.account(tokenValue), { a, b } = doc.people;
@@ -1496,6 +1518,7 @@ async function syncCouple(tokenValue) {
     if (state.coupleError) moved = true;
     state.coupleError = '';
   } catch (err) {
+    logError('coppia', err);
     // Non più condiviso: la copia delle sue spese non resta nemmeno qui.
     const you = state.meta.couple.space?.role === 'a' ? 'b' : 'a';
     if (err.status === 404 && state.meta.coupleDoc?.people[you]) { const { [you]: _, ...people } = state.meta.coupleDoc.people; state.meta.coupleDoc = { ...state.meta.coupleDoc, people }; await db.setMeta('coupleDoc', state.meta.coupleDoc); }
@@ -2037,6 +2060,7 @@ function renderSettings(main) {
     group('categorie', 'tag', 'Categorie', `${CATEGORIES.length - customCategories().length} pronte, ${customCategories().length} tue`, false, categorySettings()),
     group('regole', 'rule', 'Regole automatiche', plural(state.rules.length, 'regola tua', 'regole tue'), false, ruleSettings()),
     group('dati', 'list', 'Dati presenti', b ? `${state.txs.length.toLocaleString('it-IT')} movimenti dal ${fmtDate(b.min)}` : 'Nessun movimento', false, dataSettings(b)),
+    canLog() ? group('registro', 'shield', 'Registro degli accessi', logChoice() ? 'Acceso' : 'Spento', false, logSettings()) : null,
   ];
   const version = h('p', { class: 'source', id: 'app-version' }, `Versione ${APP_VERSION}. ${WHERE()}`);
   main.append(h('div', { class: 'cols c11 settings' }, h('div', { class: 'stack' }, ...left), h('div', { class: 'stack' }, ...right)), version);
@@ -2154,7 +2178,7 @@ function driveSettings() {
     return true;
   };
   const useWhole = async () => {
-    try { await drive.authorize(clientId(), { level: drive.ALL, hint: cfg.account || me.email }); } catch (err) { toast(`Drive: ${err.message || err}`); return; }
+    try { await drive.authorize(clientId(), { level: drive.ALL, hint: cfg.account || me.email }); } catch (err) { logError('collega', err); toast(`Drive: ${err.message || err}`); return; }
     cfg.access = 'all'; await db.setMeta('drive', cfg); render(); await syncNow();
   };
   const how = whole ? note('Sincronizza fa due cose. Salva i dati dell\'app (categorie, regole, fasi, viaggi, impostazioni e quello che ha letto dai documenti) in uno spazio nascosto del tuo Drive, e li unisce a quelli degli altri dispositivi: se la stessa cosa è cambiata in due posti vale la modifica più recente. Poi legge la cartella dei documenti e le sue sottocartelle (tranne quelle che iniziano con _) e importa i PDF nuovi. Con il riordino attivo i PDF fuori posto vengono spostati e rinominati; niente viene cancellato. Google dà il permesso per un\'ora: in quell\'ora le modifiche partono da sole, dopo basta un tocco su Sincronizza.', 'Come funziona')
@@ -2374,7 +2398,7 @@ function showSyncStatus() { renderMenus(); const el = $('#sync-text'); if (el) e
 // Una alla volta. ask = può aprire la finestra di Google (solo dopo un tocco); altrimenti parte solo se il permesso è ancora valido.
 function syncState({ ask = false } = {}) {
   const run = queue.then(() => (navigator.locks ? navigator.locks.request('finanze-sync', () => syncOnce(ask)) : syncOnce(ask)));
-  queue = run.catch(() => {});
+  queue = run.catch((err) => logError('collega', err));
   return run;
 }
 
@@ -2386,14 +2410,14 @@ async function syncOnce(ask) {
   if (info.account && info.account !== who.id) {
     state.meta.drive.account = info.email;
     await db.setMeta('drive', state.meta.drive); await drive.forgetToken();
-    throw new Error(`questo dispositivo ha i dati di ${info.email}. Per usare ${who.email} cancella prima i dati da questo dispositivo.`);
+    throw Object.assign(new Error(`questo dispositivo ha i dati di ${info.email}. Per usare ${who.email} cancella prima i dati da questo dispositivo.`), { code: 'altro-account' });
   }
   // L'ok vale per un account: nella finestra di Google se ne può scegliere un altro.
   const ok = info.account ? null : approval();
   if (ok && ok.email.toLowerCase() !== who.email.toLowerCase()) {
     state.meta.drive.account = '';
     await db.setMeta('drive', state.meta.drive); await drive.forgetToken();
-    throw new Error(`l'accesso approvato è per ${ok.email}: nella finestra di Google scegli quell'account.`);
+    throw Object.assign(new Error(`l'accesso approvato è per ${ok.email}: nella finestra di Google scegli quell'account.`), { code: 'altro-account' });
   }
   for (let i = 0; i < 5; i++) {
     const seen = changes, docs = await drive.readState(tokenValue);
@@ -2467,7 +2491,7 @@ async function ready() {
     openSheet('Manca un permesso', h('div', { class: 'form' }, h('p', {}, 'Su questo account l\'app legge anche i PDF che metti tu nella cartella di Drive: Google deve chiederti il permesso.'),
       h('button', { class: 'btn primary large', type: 'button', onclick: async () => {
         closeDialog();
-        try { await driveAccess(cfg.sort !== false); } catch (err) { toast(`Drive: ${err.message || err}`); return; }
+        try { await driveAccess(cfg.sort !== false); } catch (err) { logError('collega', err); toast(`Drive: ${err.message || err}`); return; }
         await syncNow();
       } }, 'Continua')));
     return false;
@@ -2478,7 +2502,7 @@ async function ready() {
     Object.assign(cfg, { access: cfg.access || 'file', folder: await drive.ensureFolder('root', ['finanze'], tokenValue) });
     await db.setMeta('drive', cfg);
     return true;
-  } catch (err) { toast(`Drive: ${err.message || err}`); return false; }
+  } catch (err) { logError('collega', err); toast(`Drive: ${err.message || err}`); return false; }
 }
 
 // PDF arrivati dal tasto Condividi di un'altra app (Android, app installata): li mette da parte il service worker.
@@ -2546,6 +2570,7 @@ async function syncDrive() {
       box.replaceChildren(archiveReport(await archiveItems(auto, tokenValue), true));
     }
   } catch (err) {
+    logError('salva', err);
     toast(`Drive: ${err.message || err}`);
   }
 }
@@ -2643,6 +2668,7 @@ async function archiveItems(list, tokenValue, onProgress = () => {}) {
       out.done++;
     } catch (err) {
       if (!f || !drive.hasValidToken()) throw err;
+      logError('salva', err);
       out.failed++; out.lines.push(`${where(f)}: non spostato (${err.message || err})`);
     }
   }
@@ -2670,6 +2696,7 @@ async function uploadPending() {
     state.pendingUploads = [];
     out?.replaceChildren(archiveReport(r, !!list[0].file));
   } catch (err) {
+    logError('salva', err);
     out?.replaceChildren(h('p', { class: 'warn small' }, `Drive: ${err.message || err}`));
     const btn = $('#upload-box button'); if (btn) btn.disabled = false;
   }
@@ -2870,7 +2897,7 @@ async function importPdfs(files, { fromDrive = false, sorting = false } = {}) {
         if (inPayslips(f)) { payslips++; await queue(f, null, doc, 'busta-paga', { ...byHand }); continue; }
         if (sorting) left.push(f);
         if (bytes) unknown.push({ name: f.name, bytes });
-        rows.push({ file: f.name, label: '', key: '9998', text: type === 'poste' ? 'sembra un documento di Poste Italiane: l\'app non lo sa ancora leggere' : 'non riconosciuto: non è un estratto conto, un rendiconto titoli o una busta paga leggibile', bad: true });
+        rows.push({ file: f.name, label: '', key: '9998', code: 'sconosciuto', text: type === 'poste' ? 'sembra un documento di Poste Italiane: l\'app non lo sa ancora leggere' : 'non riconosciuto: non è un estratto conto, un rendiconto titoli o una busta paga leggibile', bad: true });
         continue;
       }
       const r = await parseIntesaPdf(doc, lib);
@@ -2891,9 +2918,10 @@ async function importPdfs(files, { fromDrive = false, sorting = false } = {}) {
       if (fromDrive && isArchivedPayslip(f.name)) { const p = periodFromName(f.name); p.file = f.name; storePayslip(p); f._slip = true; payslips++; await queue(f, null, null, 'busta-paga', p); continue; }
       if (locked && inPayslips(f)) { payslips++; await queue(f, null, null, 'busta-paga', { ...byHand }); continue; }
       if (locked && bytes) unknown.push({ name: f.name, bytes });
-      rows.push({ file: f.name, label: '', key: '9999', text: locked ? 'protetto da password, non posso leggerlo' : `non letto: ${err.message || err}`, bad: true });
+      rows.push({ file: f.name, label: '', key: '9999', code: locked ? 'password' : errorCode(err), text: locked ? 'protetto da password, non posso leggerlo' : `non letto: ${err.message || err}`, bad: true });
     }
   }
+  for (const r of rows) if (r.bad) logError('lettura', r.code || 'totali');
   rows.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
   const nSkipped = Object.values(skipped).reduce((a, n) => a + n, 0);
   if (nSkipped) rows.push({ label: '', text: `${nSkipped} altri documenti degli investimenti riconosciuti (${Object.entries(skipped).map(([k, n]) => `${n} ${k}`).join(', ')}): i numeri sono già nei rendiconti titoli, li puoi comunque archiviare su Drive` });
@@ -2948,7 +2976,7 @@ async function importPdfs(files, { fromDrive = false, sorting = false } = {}) {
   if (direct.length) {
     const say = (...x) => saved.replaceChildren(...x);
     try { say(archiveReport(await archiveItems(direct, await driveAccess(true), (i, n) => say(h('p', { class: 'muted small' }, `Salvo nel tuo Drive ${i} di ${n}…`))))); }
-    catch (err) { state.pendingUploads = uploads; $('#upload-box')?.remove(); say(h('p', { class: 'warn small' }, `Drive: ${err.message || err}`), uploadBox(uploads)); }
+    catch (err) { logError('salva', err); state.pendingUploads = uploads; $('#upload-box')?.remove(); say(h('p', { class: 'warn small' }, `Drive: ${err.message || err}`), uploadBox(uploads)); }
   }
   return auto;
 }
@@ -2980,6 +3008,7 @@ async function importExcel(file) {
         h('li', {}, uncat ? `${uncat} da categorizzare` : 'Tutti categorizzati')),
       uncat ? h('button', { class: 'btn primary', onclick: () => { toList({ only: 'uncat' }); } }, 'Categorizza ora') : null));
   } catch (err) {
+    logError('lettura', err);
     (report || $('#main')).prepend(h('div', { class: 'report error' }, h('strong', {}, 'Import non riuscito. '), String(err.message || err)));
   }
 }
@@ -3108,6 +3137,7 @@ const closeDialog = () => $('#dialog').close();
 
 // ---------- Avvio ----------
 async function init() {
+  startLog();
   Object.assign(state, parseRoute(location.hash.slice(1)));
   history.scrollRestoration = 'manual';
   history.replaceState({ trail: history.state?.trail || [currentRoute()] }, '', `#${currentRoute()}`);

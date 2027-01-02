@@ -82,7 +82,7 @@ export async function authorize(clientId, { level = FILES, hint = '' } = {}) {
 
 async function api(path, accessToken, asBuffer = false, init = {}) {
   const res = await fetch(`${path.startsWith('http') ? '' : API}${path}`, { ...init, headers: { Authorization: `Bearer ${accessToken}`, ...(init.headers || {}) } });
-  if (res.status === 401) { await forgetToken(); throw new Error('Accesso Google scaduto: tocca di nuovo Sincronizza.'); }
+  if (res.status === 401) { await forgetToken(); throw Object.assign(new Error('Accesso Google scaduto: tocca di nuovo Sincronizza.'), { status: 401 }); }
   if (!res.ok) {
     let msg = `${res.status}`;
     try { msg = (await res.json()).error?.message || msg; } catch { /* corpo non JSON */ }

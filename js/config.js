@@ -14,4 +14,4 @@ export const PICKER_KEY = '';
 export const APPROVAL_URL = 'https://script.google.com/macros/s/AKfycbzifvuJRCGWbHcBpNPVpfsEUEgOm61IAGjxAXmo5by8JEhuJQ23_L0op2BSeCGO4mgt/exec';
 
 // Versione mostrata in fondo a Impostazioni: va alzata insieme a VERSION in sw.js.
-export const APP_VERSION = 41;
+export const APP_VERSION = 42;
