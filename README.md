@@ -132,7 +132,7 @@ Per aggiungere una sezione: una riga in `SECTIONS` (`js/app.js`) con nome, doman
 Google Drive fa da archivio comune: nessun server. Ogni dispositivo ha la sua copia, che funziona anche offline, e la unisce a un file nello spazio nascosto dell'app nel Drive della persona (`appDataFolder`, file `finanze-dati.json.gz`).
 
 - **Cosa c'è dentro:** movimenti con le categorie scelte a mano, categorie nuove, regole, fasi, gruppi Splitwise e viaggi, dati letti da rendiconti, cedole e buste paga, correzioni ai lavori, avvisi scelti, ordine delle sezioni, cartella dei documenti e quali PDF sono già stati letti. Restano sul singolo dispositivo il permesso di Google, quello per le notifiche e l'elenco degli ultimi caricamenti.
-- **Quando:** a ogni Sincronizza. Google dà al browser un permesso di un'ora, e rinnovarlo richiede un tocco: in quell'ora le modifiche partono da sole dopo pochi secondi e quelle degli altri dispositivi arrivano quando apri l'app. Scaduta l'ora, l'app scrive "Modifiche da sincronizzare" finché non tocchi Sincronizza.
+- **Quando:** a ogni Sincronizza della Home (sul computer nel menu a sinistra), che controlla anche se c'è una versione nuova dell'app e la apre. Google dà al browser un permesso di un'ora, e rinnovarlo richiede un tocco: in quell'ora le modifiche partono da sole dopo pochi secondi e quelle degli altri dispositivi arrivano quando apri l'app. Scaduta l'ora, l'app scrive "Modifiche da sincronizzare" finché non tocchi Sincronizza.
 - **Come si uniscono:** l'app confronta ogni voce con l'ultima versione sincronizzata. Quello che è cambiato da una parte sola passa dall'altra, cancellazioni comprese; se la stessa voce è cambiata in due posti vale la modifica più recente, e una categoria scelta a mano vince sempre su una automatica. I movimenti non vengono mai cancellati. La prima volta su un dispositivo i dati si sommano, senza togliere niente, e l'app mette da parte una copia di com'era prima (Impostazioni → Dati presenti).
 - **Due dispositivi che salvano insieme:** il file ricorda i salvataggi precedenti. Se uno è stato sovrascritto, l'app se ne accorge e torna a sommare invece di cancellare. Lo stesso se il file su Drive sparisce: lo ricrea dai dati del dispositivo.
 - **Un account per dispositivo:** con dati già presenti l'app rifiuta un altro account Google, per non mescolare due persone. Prima si cancellano i dati dal dispositivo (Impostazioni → Dati presenti).
@@ -172,7 +172,7 @@ Ognuno resta nel suo account. Chi invita crea nel suo Drive un solo file, `Finan
 
 ## Google Drive
 
-La PWA legge da sola la cartella Drive degli estratti conto: un tocco su Sincronizza (in Home e in Documenti sul telefono, in fondo al menu sul computer) importa i PDF nuovi o cambiati. Una PWA non può guardare la cartella da chiusa: il controllo avviene quando la apri e tocchi Sincronizza; dopo 7 giorni dall'ultimo controllo la Home te lo ricorda.
+La PWA legge da sola la cartella Drive degli estratti conto: un tocco su Sincronizza Drive, in Documenti, importa i PDF nuovi o cambiati. Una PWA non può guardare la cartella da chiusa: il controllo avviene quando la apri e tocchi Sincronizza Drive; dopo 7 giorni dall'ultimo controllo la Home te lo ricorda.
 
 1. Vai su https://console.cloud.google.com e crea un progetto, per esempio "Finanze PWA".
 2. API e servizi → Libreria → cerca "Google Drive API" → Abilita.
@@ -183,7 +183,7 @@ La PWA legge da sola la cartella Drive degli estratti conto: un tocco su Sincron
 
 La cartella può avere sottocartelle (es. `finanze/estratti conto`, `finanze/investimenti/rendiconti titoli`): la PWA le legge fino a tre livelli, tranne quelle il cui nome inizia con `_` (es. `_da_eliminare`).
 
-**File messi a mano.** Puoi trascinare i PDF ovunque dentro la cartella (anche nella radice): a ogni "Sincronizza" quelli fuori posto vengono spostati nella cartella giusta e rinominati.
+**File messi a mano.** Puoi trascinare i PDF ovunque dentro la cartella (anche nella radice): a ogni "Sincronizza Drive" quelli fuori posto vengono spostati nella cartella giusta e rinominati.
 
 - Un file già nella cartella giusta non si sposta, nemmeno se sta in una sottocartella creata da te; viene rinominato solo se il nome non comincia con una data (le buste paga solo se non hanno il formato `2026-10 Busta paga.pdf`).
 - Se il mese di una busta paga non è chiaro, la PWA lo chiede. Ogni datore ha la sua sottocartella: se manca viene creata con la prima parola del nome (per gli atenei `polito`, `unibo`…), se ne hai già fatta una, anche abbreviata, viene usata quella. Scansioni e PDF con password vanno messi in `buste paga` o già nella sottocartella del datore: lì la PWA sa già cosa sono e chiede solo il mese.
