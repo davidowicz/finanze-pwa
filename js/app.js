@@ -29,7 +29,7 @@ import { META_KEYS, STATE_VERSION, pack, unpack, merge, trustedBase, wrap, canon
 import { summarize, monthlySeries, phaseStats, dataBounds, GROUPS, monthKey, monthRange, investStats, investCandidates, planName, salaryStats, completeUntil, inPeriod, effDate } from './stats.js';
 import { recurring, knownBalances, forecast, forecastKey, freeze, replay, review, pastLine } from './recurring.js';
 import { lineChart, barChart, hBarChart, euro, plainEuro, monthLabel } from './charts.js';
-import { isHidden, setHidden, onHiddenChange, hush, refreshTexts, DOTS } from './hidden.js';
+import { isHidden, setHidden, onHiddenChange, hush, refreshTexts, setWhole, getWhole, within, percent, DOTS } from './hidden.js';
 import { h, icon, tile, categoryLook, title, card, big, field, link, source, legend, bar, splitBar, notice, row, toggle, signed, sPct, scene } from './ui.js';
 
 const APP_ID = 'finanze-pwa';
@@ -222,30 +222,42 @@ function keepForecast() {
 }
 const toCheck = () => memo('check', () => investCandidates(state.txs));
 
+// ---------- Importi nascosti: percentuali ----------
+// Con gli importi nascosti ogni pagina li scrive in percentuale di un totale, detto in alto: { value, text }.
+// Le sezioni lo dichiarano con whole() in SECTIONS; senza, euro() scrive i pallini.
+function useWhole(w) { state.whole = w || null; setWhole(w?.value || 0); }
+const earnedWhole = () => { const s = totals(); return s.work > 0 ? { value: s.work, text: `quanto hai guadagnato ${inThePeriod()}`, of: 'di quello che hai guadagnato' } : { value: s.spending, text: `quanto hai speso ${inThePeriod()}`, of: 'di quello che hai speso' }; };
+const monthWhole = () => { const s = totals(), w = earnedWhole(); return { value: w.value / (s.months || 1), text: `${s.work > 0 ? 'quanto guadagni' : 'quanto spendi'} in media in un mese` }; };
+// Un importo rispetto a un totale diverso da quello della pagina: il testo accanto deve dire quale.
+const share = (v, all, digits) => within(all, () => euro(v, digits));
+const change = (v, from) => (from > 0 ? sPct(v / from) : `${DOTS} €`);
+
 // ---------- Sezioni ----------
 // Ogni sezione risponde a una domanda. Per aggiungerne una basta una riga qui: compare da sola nel menu, nella
 // pagina Sezioni e, con brief(), tra i riquadri della Home. brief: { value, sub, line? }; line è il testo in Sezioni.
 const SECTIONS = [
-  { id: 'patrimonio', name: 'Patrimonio', about: 'Quanto hai in tutto, tra conto, investimenti, TFR e fondo pensione', draw: renderWorth,
-    brief: () => { const { last } = worthIn(); return last ? { value: euro(last.total), sub: `a ${monthLabel(last.month)}`, line: `${euro(last.total)} a ${monthLabel(last.month)}` } : { value: '–', sub: 'nessun saldo', line: 'Serve almeno un estratto conto' }; } },
-  { id: 'risparmi', name: 'Risparmi', about: 'Quanto ti resta, e in quale fase della vita hai risparmiato di più', draw: renderSavings, inHome: false,
-    brief: () => { const s = totals(); return { value: pct(s.rate), sub: `${euro(s.workSavings / (s.months || 1))} al mese`, line: s.rate == null ? 'Nessuno stipendio nel periodo' : `${pct(s.rate)} ${inThePeriod()}` }; } },
-  { id: 'casa', name: 'Casa', about: 'Quanto ti costa vivere qui ogni mese', draw: renderHouse,
-    brief: () => { const { house } = homeAndTrips(); const pm = euro(house.total / (house.months || 1)); return { value: euro(house.total), sub: house.months ? `${pm} al mese` : 'nessuna spesa', line: house.months ? `${pm} al mese` : 'Nessuna spesa nel periodo' }; } },
-  { id: 'viaggi', name: 'Viaggi', about: 'Quanto è costato ogni viaggio, e per cosa', draw: renderTrips,
-    brief: () => { const { trips } = homeAndTrips(); const n = trips.list.length ? plural(trips.list.length, 'viaggio', 'viaggi') : trips.other > 0.5 ? 'dal conto' : 'nessun viaggio'; return { value: euro(trips.total), sub: n, line: `${cap(n)} ${inThePeriod()}` }; } },
-  { id: 'lavoro', name: 'Lavoro', about: 'Quanto guadagni davvero, e quanto vale un altro lavoro', draw: renderWork,
-    brief: () => { const n = earned(); return { value: euro(n.value), sub: n.sub, line: 'Buste paga e confronto tra lavori' }; } },
-  { id: 'investimenti', name: 'Investimenti', about: 'Quanto valgono, e quanto hai guadagnato', draw: renderInvest,
-    brief: () => { const pf = portfolio(); if (pf) return { value: euro(pf.value), sub: `${sPct(pf.gainPct)} sul versato`, line: `${euro(pf.value)}, ${sPct(pf.gainPct)} sul versato` };
+  { id: 'patrimonio', name: 'Patrimonio', about: 'Quanto hai in tutto, tra conto, investimenti, TFR e fondo pensione', draw: renderWorth, whole: () => { const { last } = worthIn(); return last && { value: last.total, text: `il tuo patrimonio a ${monthName(last.month)}` }; },
+    brief: () => { const { last, first } = worthIn(); if (last && isHidden()) { const v = first === last ? `${DOTS} €` : change(last.total - first.total, first.total); return { value: v, sub: first === last ? `a ${monthLabel(last.month)}` : `da ${monthLabel(first.month)}`, line: first === last ? 'Un solo mese di dati' : `${v} da ${monthLabel(first.month)}` }; } return last ? { value: euro(last.total), sub: `a ${monthLabel(last.month)}`, line: `${euro(last.total)} a ${monthLabel(last.month)}` } : { value: '–', sub: 'nessun saldo', line: 'Serve almeno un estratto conto' }; } },
+  { id: 'risparmi', name: 'Risparmi', about: 'Quanto ti resta, e in quale fase della vita hai risparmiato di più', draw: renderSavings, inHome: false, whole: earnedWhole,
+    brief: () => { const s = totals(); return { value: pct(s.rate), sub: isHidden() ? 'di quello che hai guadagnato' : `${euro(s.workSavings / (s.months || 1))} al mese`, line: s.rate == null ? 'Nessuno stipendio nel periodo' : `${pct(s.rate)} ${inThePeriod()}` }; } },
+  { id: 'casa', name: 'Casa', about: 'Quanto ti costa vivere qui ogni mese', draw: renderHouse, whole: () => ({ value: homeAndTrips().house.total, text: `quanto hai speso per la casa ${inThePeriod()}` }),
+    brief: () => { const { house } = homeAndTrips(); if (isHidden() && house.months) return ofEarned(house.total); const pm = euro(house.total / (house.months || 1)); return { value: euro(house.total), sub: house.months ? `${pm} al mese` : 'nessuna spesa', line: house.months ? `${pm} al mese` : 'Nessuna spesa nel periodo' }; } },
+  { id: 'viaggi', name: 'Viaggi', about: 'Quanto è costato ogni viaggio, e per cosa', draw: renderTrips, whole: () => ({ value: homeAndTrips().trips.total, text: `quanto hai speso in viaggi ${inThePeriod()}` }),
+    brief: () => { const { trips } = homeAndTrips(); if (isHidden() && trips.total > 0.5) return ofEarned(trips.total); const n = trips.list.length ? plural(trips.list.length, 'viaggio', 'viaggi') : trips.other > 0.5 ? 'dal conto' : 'nessun viaggio'; return { value: euro(trips.total), sub: n, line: `${cap(n)} ${inThePeriod()}` }; } },
+  { id: 'lavoro', name: 'Lavoro', about: 'Quanto guadagni davvero, e quanto vale un altro lavoro', draw: renderWork, whole: () => ({ value: sumOf(slips(), 'gross') || totals().work }),
+    brief: () => { const n = earned(), gross = sumOf(slips(), 'gross'); if (isHidden()) return gross ? { value: share(sumOf(slips(), 'net'), gross), sub: 'del lordo arriva a te', line: 'Buste paga e confronto tra lavori' } : { ...ofEarned(n.value), line: 'Buste paga e confronto tra lavori' }; return { value: euro(n.value), sub: n.sub, line: 'Buste paga e confronto tra lavori' }; } },
+  { id: 'investimenti', name: 'Investimenti', about: 'Quanto valgono, e quanto hai guadagnato', draw: renderInvest, whole: () => { const pf = portfolio(), { from, to } = periodRange(); return pf ? { value: pf.paid, text: `quanto hai versato fino al ${longDate(pf.latest.periodEnd)}` } : { value: investStats(state.txs, from, to).net, text: `quanto hai versato ${inThePeriod()}` }; },
+    brief: () => { const pf = portfolio(); if (isHidden()) { if (pf) return { value: sPct(pf.gainPct), sub: 'sul versato', line: `${sPct(pf.gainPct)} sul versato` }; const { from, to } = periodRange(); return ofEarned(investStats(state.txs, from, to).net, 'versati, '); } if (pf) return { value: euro(pf.value), sub: `${sPct(pf.gainPct)} sul versato`, line: `${euro(pf.value)}, ${sPct(pf.gainPct)} sul versato` };
       const net = investStats(state.txs).net; return { value: euro(net), sub: 'versati finora', line: `${euro(net)} versati finora` }; } },
-  { id: 'ricorrenti', name: 'Ricorrenti', about: 'Abbonamenti e spese fisse, e quanto ti resta a fine mese', draw: renderRecurring, period: false,
-    brief: () => { const f = outlook(), fixed = fixedCosts(), n = plural(fixed.length, 'uscita fissa', 'uscite fisse');
+  { id: 'ricorrenti', name: 'Ricorrenti', about: 'Abbonamenti e spese fisse, e quanto ti resta a fine mese', draw: renderRecurring, period: false, whole: monthWhole,
+    brief: () => { const f = outlook(), fixed = fixedCosts(), n = plural(fixed.length, 'uscita fissa', 'uscite fisse'); if (isHidden()) { const v = share(-perMonth(fixed), monthWhole().value); return { value: v, sub: `di quello che ${totals().work > 0 ? 'guadagni' : 'spendi'}, ${n}`, line: `${cap(n)}: ${v} ${earnedWhole().of}` }; }
       return f && !f.short ? { value: `≈ ${euro(tens(f.end))}`, sub: `previsti il ${shortDay(f.until)}`, line: `Circa ${euro(tens(f.end))} il ${shortDay(f.until)}` } : { value: euro(-perMonth(fixed)), sub: 'fissi al mese', line: cap(n) }; } },
   // Estensione facoltativa: compare da sola quando c'è uno spazio di coppia, altrimenti si aggiunge da Sezioni.
-  { id: 'coppia', name: 'Coppia', about: 'Le case e i viaggi che dividi con un\'altra persona, e chi deve quanto', draw: renderCouple, period: false, optional: () => hasCouple(),
-    brief: () => { if (!state.pair) return { value: '–', sub: 'da impostare', line: 'Aggiungi la persona con cui dividi le spese' }; const v = Math.abs(state.pair.balance); return { value: euro(v), sub: balanceText(), line: v < 0.5 ? 'Siete in pari' : `${balanceText(true)} ${euro(v)}` }; } },
+  { id: 'coppia', name: 'Coppia', about: 'Le case e i viaggi che dividi con un\'altra persona, e chi deve quanto', draw: renderCouple, period: false, optional: () => hasCouple(), whole: () => state.pair && { value: pairSpent(), text: 'tutte le spese divise' },
+    brief: () => { if (!state.pair) return { value: '–', sub: 'da impostare', line: 'Aggiungi la persona con cui dividi le spese' }; const v = Math.abs(state.pair.balance), text = share(v, pairSpent()); return { value: text, sub: isHidden() && v >= 0.5 ? `delle spese divise, ${balanceText()}` : balanceText(), line: v < 0.5 ? 'Siete in pari' : `${balanceText(true)} ${isHidden() ? `il ${text} delle spese divise` : text}` }; } },
 ];
+const ofEarned = (v, lead = '') => { const w = earnedWhole(), text = share(v, w.value); return { value: text, sub: `${lead}${w.of}`, line: `${text} ${w.of}` }; };
+const pairSpent = () => state.pair.items.filter((x) => !x.kind).reduce((a, x) => a + x.amount, 0);
 const sectionById = (id) => SECTIONS.find((s) => s.id === id);
 // Ordine e sezioni spente stanno in meta.ui; una sezione nuova, che lì non c'è, va in fondo accesa.
 function sectionOrder() {
@@ -356,11 +368,15 @@ function renderMenus() {
 }
 
 function header(name, { back, period = true, actions = [] } = {}) {
-  return h('header', { class: 'head' },
+  const eye = state.txs.length && (sectionById(state.view) || ['home', 'movimenti', 'sezioni'].includes(state.view)) && !state.sorting; // le altre pagine non hanno importi da coprire
+  const head = h('header', { class: 'head' },
     back ? h('button', { class: 'icon-btn back', 'aria-label': 'Indietro', onclick: () => goBack(back) }, icon('left')) : null,
     h('h1', {}, name),
-    period && state.txs.length ? periodPill() : null, eyeButton(), ...actions);
+    period && state.txs.length ? periodPill() : null, eye ? eyeButton() : null, ...actions);
+  if (eye && isHidden() && getWhole() && state.whole?.text) { const out = new DocumentFragment(); out.append(head, h('p', { class: 'muted small whole-note' }, `100% = ${state.whole.text}`)); return out; }
+  return head;
 }
+
 
 // L'occhio sta in testa a ogni pagina e vale per tutta l'app, su questo dispositivo (js/hidden.js).
 function eyeButton() {
@@ -397,6 +413,7 @@ function render() {
   main.className = `view-${state.view}`;
   document.body.classList.toggle('welcome', isNew() && state.view === 'home'); // solo l'accesso, senza menu
   const section = sectionById(state.view);
+  useWhole(!isHidden() ? null : section ? section.whole?.() : { home: earnedWhole, sezioni: earnedWhole, movimenti: monthWhole }[state.view]?.());
   document.title = section ? `${section.name}, Finanze` : state.view === 'home' ? 'Finanze' : `${CORE.find((c) => c.id === state.view)?.name || (state.view === 'pannello' ? 'Log' : 'Impostazioni')}, Finanze`;
   if (section) {
     if (state.arg && section.id === 'viaggi') renderTrip(main);
@@ -412,7 +429,7 @@ function render() {
   logSteps({ entra: approval()?.status === 'ok', drive: m.sync.account, cartella: m.sync.account && m.drive.folder, banca: m.ui.bank, documenti: state.txs.length || Object.keys(m.portfolio).length || Object.keys(m.payslips).length });
 }
 const onMount = (fn) => (state.after ? state.after.push(fn) : requestAnimationFrame(fn));
-function chart(draw) { const box = h('div', { class: 'chart' }); onMount(() => draw(box)); return box; }
+function chart(draw) { const box = h('div', { class: 'chart' }), all = getWhole(); onMount(() => within(all, () => draw(box))); return box; }
 
 // ---------- Primo accesso ----------
 // Chi non ha ancora né dati né account: vede solo il benvenuto.
@@ -564,7 +581,7 @@ function note(text, label = 'Come si legge') {
 }
 const MONTH_LETTERS = 'GFMAMGLASOND';
 /** Barre mese per mese; se i mesi sono più di 14, media al mese anno per anno. rows: [{month, values: [...]}] */
-function monthBars(rows, names, { label, height = 170, extraTip } = {}) {
+function monthBars(rows, names, { label, height = 170, extraTip, all } = {}) {
   let labels, titles, values = rows.map((r) => r.values);
   if (rows.length > 14) {
     const byYear = new Map();
@@ -577,7 +594,8 @@ function monthBars(rows, names, { label, height = 170, extraTip } = {}) {
     labels = rows.map((r) => (letters ? MONTH_LETTERS[Number(r.month.slice(5)) - 1] : monthLabel(r.month).slice(0, 3)));
     titles = rows.map((r) => monthLabel(r.month));
   }
-  return chart((box) => barChart(box, { labels, titles, label, height, extraTip: rows.length > 14 ? null : extraTip, series: names.map((s, i) => ({ ...s, values: values.map((v) => v[i]) })) }));
+  const draw = () => chart((box) => barChart(box, { labels, titles, label, height, extraTip: rows.length > 14 ? null : extraTip, series: names.map((s, i) => ({ ...s, values: values.map((v) => v[i]) })) }));
+  return all ? within(all, draw) : draw();
 }
 const barsTitle = (rows) => (rows.length > 14 ? 'Media al mese, anno per anno' : 'Mese per mese');
 // Tutti i mesi tra il primo e l'ultimo, anche quelli a zero.
@@ -597,15 +615,15 @@ function renderHome(main) {
   const heroBar = (name, value, cls) => h('div', { class: 'hero-row' }, h('div', { class: 'hero-line' }, h('span', { class: 'hero-sub' }, name), h('strong', {}, euro(value))), h('span', { class: `hero-bar ${cls}`, style: `width:${Math.max(1, value / max * 100).toFixed(1)}%` }));
   const hero = h('section', { class: 'hero' },
     h('div', { class: 'hero-top' }, h('span', { class: 'hero-sub' }, `Risparmiato ${inThePeriod()}`), h('span', { class: 'hero-value' }, euro(s.workSavings)),
-      h('span', { class: 'hero-sub' }, s.rate == null ? 'nessuno stipendio nel periodo' : s.rate < 0 ? 'hai speso più di quello che hai guadagnato' : `${pct(s.rate)} di quello che hai guadagnato`)),
+      h('span', { class: 'hero-sub' }, s.rate == null ? 'nessuno stipendio nel periodo' : s.rate < 0 ? 'hai speso più di quello che hai guadagnato' : `${isHidden() ? '' : `${pct(s.rate)} `}di quello che hai guadagnato`)),
     h('div', { class: 'hero-bars' }, heroBar('Entrate da lavoro', s.work, 'in'), heroBar('Spese', s.spending, 'out')));
 
   const rows = series().map((r) => ({ month: r.month, values: [r.work, r.spending] }));
   const names = [{ name: 'Entrate da lavoro', color: COLORS.income }, { name: 'Spese', color: COLORS.spend }];
   const inc = completeUntil(state.stat).excluded.filter((m) => inPeriod({ date: `${m}-15` }, periodRange().from, periodRange().to));
   const months = card('home-months', title(barsTitle(rows), sectionById('risparmi') && isOn(sectionById('risparmi')) ? link('Risparmi', () => go('risparmi')) : null),
-    rows.length ? monthBars(rows, names, { label: 'Entrate da lavoro e spese, mese per mese', height: isWide() ? 220 : 150, extraTip: (i) => [{ name: 'risparmiati', value: euro(rows[i].values[0] - rows[i].values[1]) }] }) : h('p', { class: 'muted' }, 'Nessun mese completo nel periodo.'),
-    legend(names),
+    rows.length ? monthBars(rows, names, { all: isHidden() && monthWhole().value, label: 'Entrate da lavoro e spese, mese per mese', height: isWide() ? 220 : 150, extraTip: (i) => [{ name: 'risparmiati', value: euro(rows[i].values[0] - rows[i].values[1]) }] }) : h('p', { class: 'muted' }, 'Nessun mese completo nel periodo.'),
+    legend(names), isHidden() && rows.length ? source(`100% = ${monthWhole().text}.`) : null,
     inc.length ? source(`${cap(inc.map(monthLabel).join(', '))} non ${inc.length === 1 ? 'conta' : 'contano'} ancora: manca lo stipendio.`) : null);
 
   const minis = h('div', { class: 'minis' }, ...activeSections().filter((x) => x.inHome !== false).map((x) => {
@@ -615,7 +633,7 @@ function renderHome(main) {
 
   const cats = s.byCategory.filter((c) => c.total > 0.5), top = cats[0]?.total || 1;
   const catRow = (c) => { const look = categoryLook(c.name === UNCATEGORIZED ? '' : c.name, 'spesa');
-    return row({ look, name: c.name, value: euro(c.total), valueSub: s.months > 1 ? `${euro(c.perMonth)} al mese` : null, share: c.total / top, color: `var(--k-${look[1]})`, onclick: () => toCategory(c.name) }); };
+    return row({ look, name: c.name, value: euro(c.total), valueSub: !isHidden() && s.months > 1 ? `${euro(c.perMonth)} al mese` : null, share: c.total / top, color: `var(--k-${look[1]})`, onclick: () => toCategory(c.name) }); };
   const where = card('home-cats', title('Dove vanno i soldi', link('Movimenti', () => toList())), h('div', { class: 'rows' }, ...cats.slice(0, 6).map(catRow)));
   if (cats.length > 6) {
     const more = h('button', { class: 'btn soft', onclick: () => { more.previousSibling.append(...cats.slice(6).map(catRow)); more.remove(); } }, `Mostra le altre ${cats.length - 6}`);
@@ -625,7 +643,7 @@ function renderHome(main) {
   const things = todoList();
   const todo = h('section', { class: `card home-todo ${things.length ? '' : 'none'}` }, title('Da sistemare'), things.length ? h('div', { class: 'notices' }, ...things) : h('p', { class: 'muted' }, 'Tutto a posto.'));
   const latest = state.stat.filter((t) => !t.virtual).sort((a, b) => (a.date < b.date ? 1 : -1)).slice(0, 4);
-  const last = card('home-last', title('Ultimi movimenti', link('Tutti', () => toList())), h('div', { class: 'rows' }, ...latest.map((t) => txRow(t, { withDate: true }))));
+  const last = card('home-last', title('Ultimi movimenti', link('Tutti', () => toList())), h('div', { class: 'rows' }, ...within(isHidden() && monthWhole().value, () => latest.map((t) => txRow(t, { withDate: true })))), isHidden() ? source(`100% = ${monthWhole().text}.`) : null);
   main.append(h('div', { class: 'home' }, hero, months, minis, where, h('div', { class: 'home-side' }, todo, last)));
 }
 
@@ -986,7 +1004,7 @@ function renderSavings(main) {
   const s = totals(), rows = series(), n = s.months || 1, bands = phaseBands(), ms = rows.map((r) => r.month);
   const saved = rows.at(-1)?.cumulative || 0;
   main.append(cols('c12', lead(pct(s.rate), s.rate == null ? 'nessuno stipendio nel periodo' : s.rate < 0 ? 'hai speso più di quello che hai guadagnato' : 'di quello che guadagni resta a te',
-    field('Risparmiati al mese', euro(s.workSavings / n)), field(cap(inThePeriod()), euro(s.workSavings)), field('Retribuzione al mese', euro(s.retributionPerMonth)), field('Spese al mese', euro(s.spending / n)),
+    ...(isHidden() ? [field('Spese', euro(s.spending))] : [field('Risparmiati al mese', euro(s.workSavings / n)), field(cap(inThePeriod()), euro(s.workSavings)), field('Retribuzione al mese', euro(s.retributionPerMonth)), field('Spese al mese', euro(s.spending / n))]),
     field('Spostati in investimenti', euro(s.invested)), s.extra ? field('Entrate straordinarie', euro(s.extra)) : null),
   card('main-chart', title(`Accumulato ${inThePeriod()}: ${euro(saved)}`, legend([{ name: 'Risparmio totale', color: COLORS.income }, { name: 'Di cui investito', color: COLORS.invest }])),
     rows.length ? chart((box) => lineChart(box, { months: ms, bands, height: isWide() ? 260 : 200, label: 'Risparmio accumulato e parte investita', series: [
@@ -996,7 +1014,7 @@ function renderSavings(main) {
 
   const cut = s.byCategory.filter((c) => c.total > 0.5 && ['Discrezionali', 'Viaggi'].includes(CATEGORIES.find((x) => x.name === c.name)?.group)).slice(0, 4);
   main.append(cols('c11', phasesCard(), card('', title('Dove potresti risparmiare'), h('p', { class: 'muted small' }, `Le voci non essenziali che pesano di più ${inThePeriod()}.`),
-    cut.length ? h('div', { class: 'rows' }, ...cut.map((c) => row({ look: categoryLook(c.name, 'spesa'), name: c.name, sub: `${euro(c.perMonth)} al mese`, value: euro(c.total), onclick: () => toCategory(c.name) }))) : h('p', { class: 'muted' }, 'Nessuna nel periodo.'))));
+    cut.length ? h('div', { class: 'rows' }, ...cut.map((c) => row({ look: categoryLook(c.name, 'spesa'), name: c.name, sub: isHidden() ? null : `${euro(c.perMonth)} al mese`, value: euro(c.total), onclick: () => toCategory(c.name) }))) : h('p', { class: 'muted' }, 'Nessuna nel periodo.'))));
 
   const flows = [{ name: 'Stipendio e compensi', color: COLORS.income, key: 'work' }, { name: 'Spese', color: COLORS.spend, key: 'spending' }, { name: 'Investimenti', color: COLORS.invest, key: 'invested' }, { name: 'Entrate straordinarie', color: COLORS.extra, key: 'extra' }];
   const box = h('div', { class: 'chart' });
@@ -1012,8 +1030,9 @@ function phasesCard() {
   return card('', title('In quale fase hai risparmiato di più'),
     stats.length ? h('div', { class: 'phases' }, ...stats.slice().reverse().map((p) => h('details', { class: `phase ${p === best ? 'best' : ''}` },
       h('summary', {}, h('span', { class: 'phase-line' }, h('span', { class: 'row-name' }, p.name, h('span', { class: 'muted small' }, ` ${span2(p)}`)), h('strong', {}, pct(p.rate))), bar((p.rate || 0) / top, p === best ? 'var(--k-risparmi)' : 'var(--k-risparmi-2)', 'thick'),
-        h('span', { class: 'row-sub' }, `${euro(p.workSavingsPerMonth)} al mese`)),
-      h('div', { class: 'fields-in' }, field('Retribuzione al mese', euro(p.retributionPerMonth)), field('Spese al mese', euro(p.spendingPerMonth)), field('PAC al mese', euro(p.recurringPerMonth)), field('Investito una tantum', euro(p.investedOneOff)), field('Entrate straordinarie', euro(p.extra)), field('Mesi contati', String(p.months))),
+        isHidden() ? null : h('span', { class: 'row-sub' }, `${euro(p.workSavingsPerMonth)} al mese`)),
+      isHidden() ? h('p', { class: 'muted small' }, 'In percentuale di quello che guadagnavi in questa fase.') : null,
+      h('div', { class: 'fields-in' }, isHidden() ? null : field('Retribuzione al mese', euro(p.retributionPerMonth)), field(isHidden() ? 'Spese' : 'Spese al mese', share(p.spendingPerMonth, p.retributionPerMonth)), field(isHidden() ? 'PAC' : 'PAC al mese', share(p.recurringPerMonth, p.retributionPerMonth)), field('Investito una tantum', share(p.investedOneOff, p.retributionPerMonth * p.months)), field('Entrate straordinarie', share(p.extra, p.retributionPerMonth * p.months)), field('Mesi contati', String(p.months))),
       h('div', { class: 'btn-row' }, h('button', { class: 'btn soft', onclick: () => phaseDialog(p) }, 'Modifica'), h('button', { class: 'btn soft', onclick: () => setPeriod(`p:${p.id}`) }, 'Guarda solo questa fase')))))
       : h('p', { class: 'muted' }, 'Aggiungi le fasi della tua vita (stage, ricerca, lavoro attuale) con le date: qui le confronti, e puoi usarle come periodo in tutta l\'app.'),
     h('button', { class: 'btn soft', onclick: () => phaseDialog(null) }, 'Aggiungi una fase'));
@@ -1022,19 +1041,21 @@ function phasesCard() {
 // Dove cambiano le spese tra una fase e l'altra: gruppi e singole categorie.
 function phaseTables() {
   const stats = memo('phases', () => phaseStats(state.stat, state.phases)), draws = [];
-  const max = Math.max(0, ...stats.flatMap((p) => GROUPS.map((g) => p.byGroup[g])));
+  // Con gli importi nascosti ogni fase si misura su quello che guadagnavi allora.
+  const rel = (p, v) => (isHidden() ? (p.retributionPerMonth > 0 ? v / p.retributionPerMonth : 0) : v), format = isHidden() ? percent : undefined;
+  const max = Math.max(0, ...stats.flatMap((p) => GROUPS.map((g) => rel(p, p.byGroup[g]))));
   const groups = GROUPS.flatMap((g) => {
     const box = h('div', { class: 'chart' });
-    draws.push(() => hBarChart(box, { label: `Uscite al mese, ${g}, per fase`, color: COLORS.spend, max, items: stats.map((p) => ({ label: p.name, value: p.byGroup[g], detail: `${g}, al mese` })) }));
+    draws.push(() => hBarChart(box, { label: `Uscite al mese, ${g}, per fase`, color: COLORS.spend, max, format, items: stats.map((p) => ({ label: p.name, value: rel(p, p.byGroup[g]), detail: `${g}, al mese` })) }));
     return h('div', {}, h('h3', { class: 'subhead' }, g), box);
   });
   const val = (p, name) => (p.byCategory.find((c) => c.name === name) || { perMonth: 0 }).perMonth, sum = (name) => stats.reduce((a, p) => a + val(p, name), 0);
   const cats = [...new Set(stats.flatMap((p) => p.byCategory.map((c) => c.name)))].sort((a, b) => sum(b) - sum(a));
-  return onOpen(extra('Confronta le spese tra le fasi', note('Euro al mese. Casa sono affitto e utenze; essenziali spesa, trasporti, auto, salute e tasse; discrezionali ristoranti, delivery, svago, shopping, abbonamenti e regali.'),
+  return onOpen(extra('Confronta le spese tra le fasi', note((isHidden() ? 'In percentuale di quello che guadagnavi in ogni fase.' : 'Euro al mese.') + ' Casa sono affitto e utenze; essenziali spesa, trasporti, auto, salute e tasse; discrezionali ristoranti, delivery, svago, shopping, abbonamenti e regali.'),
     h('div', { class: 'group-charts' }, ...groups),
     h('details', {}, h('summary', {}, 'Categoria per categoria'), h('div', { class: 'table-wrap' }, h('table', { class: 'table sticky-col' },
       h('thead', {}, h('tr', {}, h('th', {}, 'Categoria'), ...stats.map((p) => h('th', { class: 'num' }, p.name)))),
-      h('tbody', {}, ...cats.map((c) => h('tr', {}, h('td', {}, c), ...stats.map((p) => h('td', { class: 'num' }, euro(val(p, c)))))))))),
+      h('tbody', {}, ...cats.map((c) => h('tr', {}, h('td', {}, c), ...stats.map((p) => h('td', { class: 'num' }, share(val(p, c), p.retributionPerMonth))))))))),
   ), () => draws.forEach((f) => f()));
 }
 
@@ -1051,10 +1072,10 @@ const setRepeat = (s, value) => { closeDialog(); const { [s.id]: _, ...rest } = 
 function repeatSheet(s) {
   const c = s.change, choice = state.meta.ui.recurring?.[s.id];
   openSheet(repeatName(s), h('div', { class: 'form' },
-    h('div', { class: 'fields-in' }, field('Importo', `${s.stable ? '' : 'circa '}${euro(Math.abs(s.amount), 2)}`), field('Quando', everyText(s)), field('In un anno', `circa ${euro(Math.abs(s.perYear))}`),
+    h('div', { class: 'fields-in' }, field('Importo', `${s.stable ? '' : 'circa '}${euro(Math.abs(s.amount), 2)}`), field('Quando', everyText(s)), isHidden() ? null : field('In un anno', `circa ${euro(Math.abs(s.perYear))}`),
       field(s.active ? 'Prossima volta' : 'Attesa e non vista', s.active && s.next <= new Date().toISOString().slice(0, 10) ? 'dopo l\'ultimo documento' : fmtDate(s.next))),
     s.part != null ? h('p', { class: 'muted small' }, `${cap(turnText(s))}. ${s.part === 0 ? 'Non conta nel saldo previsto del tuo conto.' : s.part === 1 ? 'Nel saldo previsto conta per intero.' : `Nel saldo previsto conta per il ${pct(s.part)}, come nelle ultime volte.`}`) : null,
-    c ? h('p', { class: 'callout' }, `Da ${euro(c.from, 2)} a ${euro(c.to, 2)}, primo addebito nuovo ${longDate(c.date)}.`) : null,
+    c ? h('p', { class: 'callout' }, `${isHidden() ? change(c.to - c.from, c.from) : `Da ${euro(c.from, 2)} a ${euro(c.to, 2)}`}, primo addebito nuovo ${longDate(c.date)}.`) : null,
     h('h3', { class: 'subhead' }, s.items.length > 12 ? `Ultimi 12 di ${s.items.length}` : 'Tutti i movimenti'),
     h('div', { class: 'fields-in' }, ...s.items.slice(-12).reverse().map((t) => field(`${fmtDate(t.date)}${s.part == null ? '' : t.theirs ? `, ${partner()}` : ', tu'}`, euro(t.amount, 2)))),
     !s.active && !s.other ? h('p', { class: 'muted small' }, 'Si è fermata: la paghi ancora, o adesso la paga qualcun altro?') : null,
@@ -1068,17 +1089,17 @@ const repeatRow = (s, sub) => row({ look: lookOf(s.last), name: repeatName(s), s
 function renderRecurring(main) {
   const f = outlook(), all = repeats(), fixed = fixedCosts(), hidden = Object.values(state.meta.ui.recurring || {}).filter((v) => v === 'no').length;
   const end = Object.values(balances()).map((b) => b.date).sort()[0];
-  main.append(...(f && !f.short ? outlookCards(f) : [card('', title('Quanto ti resta a fine mese'), h('p', { class: 'muted' }, !f ? 'Per la previsione serve il saldo scritto in un estratto conto: caricane uno da Documenti.'
+  main.append(...(f && !f.short ? within(f.start, () => outlookCards(f)) : [card('', title('Quanto ti resta a fine mese'), h('p', { class: 'muted' }, !f ? 'Per la previsione serve il saldo scritto in un estratto conto: caricane uno da Documenti.'
     : `L'ultimo saldo è di ${f.age} giorni fa e prima ci sono troppo pochi movimenti per arrivare fino a oggi con una stima. Carica un estratto conto più recente o altri più vecchi.`), h('button', { class: 'btn soft', onclick: () => go('documenti') }, 'Vai a Documenti'))]));
 
-  const past = pastCard(f);
+  const past = within(f?.start, () => pastCard(f));
   if (past) main.append(past);
 
   // Rincari dell'ultimo anno di dati.
   const yearAgo = end ? globalThis.FinanzeExpected.addMonths(end, -12) : '';
   const raised = fixed.filter((s) => s.change && s.change.to > s.change.from && s.change.date > yearAgo);
-  if (raised.length) main.append(card('', title('Rincari'), h('div', { class: 'rows' }, ...raised.map((s) => row({ look: lookOf(s.last), name: repeatName(s), sub: `Da ${euro(s.change.from, 2)} a ${euro(s.change.to, 2)} · ${longDate(s.change.date)}`,
-    value: `+${euro((s.change.to - s.change.from) * s.perYear / s.amount, 0)}`, valueSub: 'in un anno', valueClass: 'warn', onclick: () => repeatSheet(s) })))));
+  if (raised.length) main.append(card('', title('Rincari'), h('div', { class: 'rows' }, ...raised.map((s) => row({ look: lookOf(s.last), name: repeatName(s), sub: `${isHidden() ? '' : `Da ${euro(s.change.from, 2)} a ${euro(s.change.to, 2)} · `}${longDate(s.change.date)}`,
+    value: isHidden() ? change(s.change.to - s.change.from, s.change.from) : `+${euro((s.change.to - s.change.from) * s.perYear / s.amount, 0)}`, valueSub: isHidden() ? 'sul prezzo' : 'in un anno', valueClass: 'warn', onclick: () => repeatSheet(s) })))));
 
   const list = (items) => h('div', { class: 'rows' }, ...items.map((s) => repeatRow(s)));
   const left = card('', title('Uscite fisse', fixed.length ? h('span', { class: 'muted small' }, `circa ${euro(-perMonth(fixed))} al mese`) : null), fixed.length ? list(fixed) : h('p', { class: 'muted' }, 'Nessuna uscita che si ripete con regolarità. Di solito servono almeno tre pagamenti.'),
@@ -1101,12 +1122,13 @@ function pastCard(f) {
   const now = f && !f.short ? Object.values(state.meta.forecasts).filter((x) => x.until === f.until && x.from < f.from).sort((a, b) => (a.from < b.from ? 1 : -1)) : [];
   if (!list.length && !now.length) return null;
   const line = (x) => row({ name: `Al ${fmtDate(x.until)}`, sub: `Previsti ${euro(tens(x.end))}${x.inside ? '' : `, ${x.diff > 0 ? 'più' : 'meno'} del previsto`}`, value: euro(x.actual), valueSub: x.inside ? 'nell\'intervallo' : signed(tens(x.diff)), valueClass: x.inside ? 'good' : 'warn', onclick: () => forecastSheet(x) });
-  return card('', title('Com\'erano andate le previsioni', list.length ? h('span', { class: 'muted small' }, `${hits} su ${list.length} nell'intervallo`) : null),
+  return card('', title('Com\'erano andate le previsioni', list.length ? h('span', { class: 'muted small' }, `${hits} su ${list.length} nell'intervallo`) : null), isHidden() && f ? h('p', { class: 'muted small' }, `100% = il saldo al ${fmtDate(f.from)}.`) : null,
     now.length ? h('div', { class: 'fields-in' }, h('p', { class: 'muted small' }, `Per il ${longDate(f.until)} prima dicevo:`), ...now.slice(0, 4).map((x) => field(`Con i dati al ${fmtDate(x.from)}`, `≈ ${euro(tens(x.end))}`))) : null,
     list.length ? h('div', { class: 'rows' }, ...list.slice(0, 6).map(line)) : null,
     note(`Ogni previsione che vedi resta salvata com'era. Quando arriva l'estratto conto compare qui accanto al saldo vero. ${list.some((x) => x.rebuilt) ? 'Per i periodi prima che le salvassi, l\'ho rifatta oggi usando solo i movimenti arrivati fino ad allora.' : ''}`));
 }
-function forecastSheet(x) {
+function forecastSheet(x) { within(x.actual, () => forecastBody(x)); }
+function forecastBody(x) {
   const s = x.surprise;
   openSheet(`Previsione al ${fmtDate(x.until)}`, h('div', { class: 'form' },
     h('div', { class: 'fields-in' }, field('Saldo vero', euro(x.actual, 2)), field('Previsto', `≈ ${euro(tens(x.end))}`), field('Intervallo', `${euro(tens(x.low))} – ${euro(tens(x.high))}`), field('Con i dati al', fmtDate(x.from))),
@@ -1120,10 +1142,10 @@ function outlookCards(f) {
   const line = (sure) => f.months.map((m, i) => (sure ? m.sure : !m.sure || !f.months[i + 1] || !f.months[i + 1].sure) ? m.value : null);
   const before = pastLine(allForecasts(), f.months.map((m) => (m.sure ? m.month : '')));
   const names = [{ name: 'Saldo vero', color: COLORS.income }, { name: 'Stima', color: COLORS.spend }, { name: 'Previsto allora', color: 'var(--k-neutral)' }].slice(0, before.some((v) => v != null) ? 3 : 2);
-  return [cols('c12', lead(`≈ ${euro(tens(f.end))}`, `previsti il ${longDate(f.until)}, partendo dal saldo ${old ? `di ${f.age} giorni fa` : `al ${fmtDate(f.from)}`}`,
+  return [cols('c12', lead(`≈ ${isHidden() ? change(tens(f.end - f.start), f.start) : euro(tens(f.end))}`, `${isHidden() ? 'sul saldo di partenza, ' : ''}previsti il ${longDate(f.until)}, partendo dal saldo ${old ? `di ${f.age} giorni fa` : `al ${fmtDate(f.from)}`}`,
     field('Di solito tra', `${euro(tens(f.low))} e ${euro(tens(f.high))}`), field(`Saldo vero al ${fmtDate(f.from)}`, euro(f.start, 2)), f.income ? field('Entrate regolari', amount(f.income), 'good') : null, f.fixed ? field('Uscite fisse', amount(f.fixed)) : null,
     f.invested ? field('Investimenti regolari', amount(f.invested)) : null, field('Altre spese, come al solito', amount(f.other))),
-  card('main-chart', title('Saldo a fine mese', legend(names)), chart((box) => lineChart(box, { months: f.months.map((m) => m.month), height: isWide() ? 240 : 190, label: 'Saldo vero e stimato a fine mese', series: [
+  card('main-chart', title('Saldo a fine mese', legend(names)), isHidden() ? h('p', { class: 'muted small' }, `100% = il saldo al ${fmtDate(f.from)}.`) : null, chart((box) => lineChart(box, { months: f.months.map((m) => m.month), height: isWide() ? 240 : 190, label: 'Saldo vero e stimato a fine mese', series: [
     { ...names[0], area: true, values: line(true) }, { ...names[1], dash: true, values: line(false) }, ...(names[2] ? [{ ...names[2], dash: true, values: before }] : [])] })),
     note(`Parto dall'ultimo saldo scritto nei documenti e aggiungo quello che torna con regolarità${known ? ', con il netto vero per le buste paga già caricate' : ''}. Le altre spese sono stimate da periodi della stessa durata nell'ultimo anno. Restano fuori le spese e gli spostamenti straordinari, come un viaggio grande o un bonifico per investire.`))),
   f.hole ? h('p', { class: 'callout' }, `Tra l'estratto conto del ${fmtDate(f.from)} e i movimenti dal ${fmtDate(f.hole)} manca un pezzo: parto dall'estratto.`) : null,
@@ -1140,8 +1162,8 @@ function renderHouse(main) {
   const all = house.lines.flatMap((l) => l.entries).sort((a, b) => (a.date < b.date ? 1 : -1)), rows = filled(byMonthOf(all));
   const before = nextTo(-1), range = before && periodRange(before), prev = range && houseAndTrips(splitData(), range.from, range.to).house;
   const was = prev?.months ? prev.total / prev.months : null;
-  main.append(cols('c12', lead(`${euro(perMonth)} al mese`, state.split ? 'la tua quota' : 'dal conto', field(`Totale ${inThePeriod()}`, euro(house.total)),
-    was != null ? field(`Al mese ${inThePeriod(before)}`, euro(was)) : null, was != null && house.months ? field('Differenza', `${signed(perMonth - was)} al mese`) : null,
+  main.append(cols('c12', lead(isHidden() ? ofEarned(house.total).value : `${euro(perMonth)} al mese`, `${isHidden() ? `${earnedWhole().of}, ` : ''}${state.split ? 'la tua quota' : 'dal conto'}`, isHidden() ? null : field(`Totale ${inThePeriod()}`, euro(house.total)),
+    was != null && !isHidden() ? field(`Al mese ${inThePeriod(before)}`, euro(was)) : null, was != null && house.months ? (isHidden() ? field(`Al mese, rispetto a ${periodLabel(before)}`, change(perMonth - was, was)) : field('Differenza', `${signed(perMonth - was)} al mese`)) : null,
     house.months ? field('Mesi con spese di casa', String(house.months)) : null),
   card('main-chart', title(barsTitle(rows)), rows.length ? monthBars(rows, [{ name: 'Casa', color: 'var(--k-casa)' }], { label: 'Spese di casa, mese per mese', height: isWide() ? 240 : 150 }) : h('p', { class: 'muted' }, 'Nessuna spesa di casa nel periodo.'))));
   main.append(...placeLinks('casa'));
@@ -1169,7 +1191,7 @@ function houseRow(l, total) {
   const entries = l.entries.slice().sort((a, b) => (a.date < b.date ? 1 : -1));
   const first = entries.at(-1).date.slice(0, 7), last = entries[0].date.slice(0, 7), n = monthRange(first, last).length;
   const top = Math.max(...l.parts.map((c) => c.value), 1);
-  const box = h('details', { class: 'open-row' }, openHead([HOUSE_LOOK[l.name], 'casa'], l.name, n > 1 ? `${euro(l.total / n)} al mese` : monthLabel(first), l.total, l.total / total, 'var(--k-casa)'), ...l.parts.map((c) => partRow(c, top)));
+  const box = h('details', { class: 'open-row' }, openHead([HOUSE_LOOK[l.name], 'casa'], l.name, n > 1 && !isHidden() ? `${euro(l.total / n)} al mese` : n > 1 ? `in ${n} mesi` : monthLabel(first), l.total, l.total / total, 'var(--k-casa)'), ...l.parts.map((c) => partRow(c, top)));
   if (n > 1) box.append(h('p', { class: 'muted small' }, `${cap(monthName(first))} – ${monthName(last)}`));
   monthsIn(box, l.name, byMonthOf(entries));
   box.append(h('details', { class: 'entries' }, h('summary', {}, `Singole spese (${entries.length})`),
@@ -1198,9 +1220,9 @@ const TRIP_LOOK = { Alloggio: 'bed', Voli: 'viaggi', Trasporti: 'train', 'Auto e
 
 function renderTrips(main) {
   const { trips } = homeAndTrips(), n = trips.list.length, splitwise = state.meta.splitwise.groups.length > 0;
-  main.append(h('div', { class: 'lead plain' }, big(euro(trips.total), `${n ? plural(n, 'viaggio', 'viaggi') : 'Nessun viaggio riconosciuto'} ${inThePeriod()}${state.split ? ', la tua quota' : ', dal conto'}`, 'answer')));
+  main.append(h('div', { class: 'lead plain' }, big(isHidden() ? ofEarned(trips.total).value : euro(trips.total), `${isHidden() ? `${earnedWhole().of}, ` : ''}${n ? plural(n, 'viaggio', 'viaggi') : isHidden() ? 'nessun viaggio riconosciuto' : 'Nessun viaggio riconosciuto'} ${inThePeriod()}${state.split ? ', la tua quota' : ', dal conto'}`, 'answer')));
   if (n) main.append(h('div', { class: 'trips' }, ...trips.list.map((t) => h('button', { class: 'trip-card', onclick: () => go(routeOf('viaggi', t.id)) }, h('span', { class: 'trip-img' }, scene(t.name, t.id)),
-    h('span', { class: 'trip-text' }, h('span', { class: 'row-main' }, h('span', { class: 'trip-name' }, t.name), h('span', { class: 'row-sub' }, tripWhen(t))), h('span', { class: 'row-end' }, h('span', { class: 'row-value' }, euro(t.total)), h('span', { class: 'row-sub' }, `${euro(t.total / tripDays(t))} al giorno`)))))));
+    h('span', { class: 'trip-text' }, h('span', { class: 'row-main' }, h('span', { class: 'trip-name' }, t.name), h('span', { class: 'row-sub' }, tripWhen(t))), h('span', { class: 'row-end' }, h('span', { class: 'row-value' }, euro(t.total)), h('span', { class: 'row-sub' }, isHidden() ? 'dei viaggi' : `${euro(t.total / tripDays(t))} al giorno`)))))));
   if (Math.abs(trips.other) > 0.5) main.append(card('', title(n ? 'Altri viaggi, dal conto' : 'Mese per mese, dal conto', h('strong', {}, euro(trips.other))),
     h('div', { class: 'fields-in' }, ...trips.otherMonths.slice(0, 12).map(([m, v]) => field(cap(monthName(m)), euro(v)))), h('div', { class: 'btn-row' }, h('button', { class: 'btn soft', onclick: () => toCategory('Viaggi') }, 'Vedi i movimenti'))));
   main.append(...placeLinks('viaggio'));
@@ -1215,18 +1237,19 @@ function renderTrips(main) {
 function renderTrip(main) {
   const t = houseAndTrips(splitData()).trips.list.find((x) => x.id === state.arg);
   if (!t) { state.arg = ''; history.replaceState({ trail: [...(history.state?.trail || ['']).slice(0, -1), 'viaggi'] }, '', '#viaggi'); main.append(header('Viaggi', { back: 'sezioni' })); renderTrips(main); return; }
+  if (isHidden()) useWhole({ value: t.total, text: 'quanto hai speso in questo viaggio' });
   main.append(header(t.name, { back: 'viaggi', period: false }));
   const top = Math.max(...t.cats.map((c) => c.value), 1), album = t.album && albumUrl(t.album);
   const items = (state.split?.items || []).filter((x) => x.trip?.id === t.id).sort((a, b) => b.quota + b.rest - a.quota - a.rest);
   const here = homeAndTrips().trips.list.find((x) => x.id === t.id)?.total;
   const linkBtn = (href, text) => h('a', { class: 'btn soft', href, target: '_blank', rel: 'noopener noreferrer' }, icon('photo', 20), text);
   main.append(h('div', { class: 'trip-hero' }, scene(t.name, t.id)),
-    h('div', { class: 'trip-lead' }, big(euro(t.total), `${tripWhen(t)}, ${euro(t.total / tripDays(t))} al giorno`, 'answer'),
+    h('div', { class: 'trip-lead' }, isHidden() ? big(share(t.total, monthWhole().value), `di ${monthWhole().text}. ${tripWhen(t)}`, 'answer') : big(euro(t.total), `${tripWhen(t)}, ${euro(t.total / tripDays(t))} al giorno`, 'answer'),
       h('div', { class: 'btn-row' }, linkBtn(album || photoSearch(t), album ? 'Apri le foto del viaggio' : 'Cerca le foto'), h('button', { class: 'btn soft', onclick: () => (t.group.shared ? placeDialog(placeOf(t.group.place)) : tripDialog(t.group, t.source)) }, album || t.group.shared ? 'Modifica' : 'Modifica o collega album'), tripPerson(t))),
     cols('c11', card('', title('Per categoria'), h('div', { class: 'rows' }, ...t.cats.map((c) => row({ look: [TRIP_LOOK[c.name] || 'dots', 'viaggi'], name: c.name, value: euro(c.value), share: c.value / top, color: 'var(--k-viaggi)' })))),
-      items.length ? card('', title('Le spese più grandi'), h('div', { class: 'rows' }, ...items.slice(0, 6).map((x) => row({ name: x.row.desc, sub: `${shortDay(x.date)} · in tutto ${euro(x.row.cost)}${x.group.shared ? `, ${payer(x.row.mine ? 'tu' : x.group.members[1])}` : ''}`, value: euro(x.quota + x.rest, 2) }))),
-        items.length > 6 ? h('details', {}, h('summary', {}, `Tutte le altre (${items.length - 6})`), h('div', { class: 'rows' }, ...items.slice(6).map((x) => row({ name: x.row.desc, sub: `${shortDay(x.date)} · in tutto ${euro(x.row.cost)}`, value: euro(x.quota + x.rest, 2) })))) : null) : null),
-    source(`La tua quota è ${euro(t.split)} su ${euro(t.cost)} di spese divise${Math.abs(t.own) > 0.5 ? `, più ${euro(t.own)} pagati solo da te` : ''}.${here != null && Math.abs(here - t.total) > 0.5 ? ` ${cap(inThePeriod())} ne cadono ${euro(here)}.` : ''}`));
+      items.length ? card('', title('Le spese più grandi'), h('div', { class: 'rows' }, ...items.slice(0, 6).map((x) => row({ name: x.row.desc, sub: `${shortDay(x.date)}${isHidden() ? '' : ` · in tutto ${euro(x.row.cost)}`}${x.group.shared ? `, ${payer(x.row.mine ? 'tu' : x.group.members[1])}` : ''}`, value: euro(x.quota + x.rest, 2) }))),
+        items.length > 6 ? h('details', {}, h('summary', {}, `Tutte le altre (${items.length - 6})`), h('div', { class: 'rows' }, ...items.slice(6).map((x) => row({ name: x.row.desc, sub: `${shortDay(x.date)}${isHidden() ? '' : ` · in tutto ${euro(x.row.cost)}`}`, value: euro(x.quota + x.rest, 2) })))) : null) : null),
+    source(isHidden() ? `La tua quota è il ${share(t.split, t.cost)} delle spese divise.` : `La tua quota è ${euro(t.split)} su ${euro(t.cost)} di spese divise${Math.abs(t.own) > 0.5 ? `, più ${euro(t.own)} pagati solo da te` : ''}.${here != null && Math.abs(here - t.total) > 0.5 ? ` ${cap(inThePeriod())} ne cadono ${euro(here)}.` : ''}`));
 }
 
 // ---------- Coppia ----------
@@ -1368,7 +1391,7 @@ function pairField(t) {
 
 const pairRow = (x, withPlace) => row({ look: x.kind ? ['swap', 'grey'] : categoryLook(x.cat, 'spesa'), name: x.kind ? (x.mine ? `Hai dato a ${partner()}` : `${partner()} ti ha dato`) : x.desc,
   sub: [fmtDate(x.date), x.kind ? 'pareggio' : x.mine ? 'tu' : partner(), withPlace && x.place?.name, x.hand && 'scritta a mano', x.covered && 'già su Splitwise'].filter(Boolean).join(' · '),
-  value: euro(x.amount, 2), valueSub: x.kind ? null : `tua parte ${euro(x.quota, 2)}`, onclick: () => openPair(x) });
+  value: euro(x.amount, 2), valueSub: x.kind ? null : `tua parte ${isHidden() ? share(x.quota, x.amount) : euro(x.quota, 2)}`, onclick: () => openPair(x) });
 function openPair(x) {
   const { role } = state.meta.couple.space;
   if (x.tx) txDialog(x.tx);
@@ -1419,8 +1442,10 @@ function shareCard() {
 function renderPlace(main) {
   const p = placeOf(state.arg);
   if (!p) { state.arg = ''; history.replaceState({ trail: [...(history.state?.trail || ['']).slice(0, -1), 'coppia'] }, '', '#coppia'); main.append(header('Coppia', { back: 'sezioni', period: false })); renderCouple(main); return; }
+  const list = state.pair.items.filter((x) => x.place?.id === p.id), sum = (l, k = 'amount') => l.reduce((a, x) => a + x[k], 0);
+  if (isHidden()) useWhole({ value: sum(list), text: 'tutte le spese di questa scheda' });
   main.append(header(p.name, { back: 'coppia', period: false }));
-  const list = state.pair.items.filter((x) => x.place?.id === p.id), sum = (l, k = 'amount') => l.reduce((a, x) => a + x[k], 0), mine = list.filter((x) => x.mine);
+  const mine = list.filter((x) => x.mine);
   main.append(h('div', { class: 'lead' }, big(euro(sum(list)), `in tutto, ${placeWhen(p)}`, 'answer'), h('div', { class: 'fields' }, field('Hai pagato tu', euro(sum(mine), 2)), field(`Ha pagato ${partner()}`, euro(sum(list) - sum(mine), 2)), field('La tua parte', euro(sum(list, 'quota'), 2)))),
     ...[halfView()].filter(Boolean), ...askNotices(p.id),
     h('div', { class: 'btn-row' }, h('button', { class: 'btn fill', onclick: () => itemDialog(p) }, icon('plus', 18), 'Aggiungi una spesa'), h('button', { class: 'btn soft', onclick: () => placeDialog(p) }, 'Modifica')));
@@ -1574,13 +1599,14 @@ function earned() {
 function renderWork(main) {
   const e = earned(), { from, to } = periodRange(), rows = slips(), s = totals();
   const gross = sumOf(rows, 'gross');
-  main.append(h('div', { class: 'lead plain' }, big(euro(e.value), `${e.sub}, stipendi arrivati ${inThePeriod()}`, 'answer')));
+  main.append(h('div', { class: 'lead plain' }, isHidden() ? big(gross ? share(sumOf(rows, 'net'), gross) : share(e.value, s.work), gross ? `del lordo arriva a te, ${inThePeriod()}` : `${earnedWhole().of}, da stipendi`, 'answer') : big(euro(e.value), `${e.sub}, stipendi arrivati ${inThePeriod()}`, 'answer')));
   const split = rows.length ? (() => {
     const parts = [['Netto a te', sumOf(rows, 'net'), 'var(--k-lavoro)'], ['Tasse', sumOf(rows, 'tax'), 'var(--k-lavoro-2)'], ['Contributi', sumOf(rows, 'inps'), 'var(--k-lavoro-3)'], ['Fondo pensione e altro', sumOf(rows, 'pension') + sumOf(rows, 'other'), 'var(--k-neutral)']].filter(([, v]) => Math.abs(v) > 0.5);
-    return card('', title('Dal lordo al netto'), big(euro(sumOf(rows, 'net')), `netti su ${euro(gross)} lordi, da ${plural(rows.length, 'busta paga', 'buste paga')}`), splitBar(parts.map(([, value, color]) => ({ value, color }))),
-      h('div', { class: 'fields-in' }, ...parts.map(([n, v, c]) => h('div', { class: 'field' }, h('span', { class: 'legend-item' }, h('span', { class: 'legend-key', style: `background:${c}` }), n), h('strong', {}, euro(v), h('span', { class: 'muted small' }, ` ${pct(gross ? v / gross : null)}`))))));
+    return card('', title('Dal lordo al netto'), isHidden() ? h('p', { class: 'muted small' }, `100% = il lordo di ${plural(rows.length, 'busta paga', 'buste paga')}.`) : big(euro(sumOf(rows, 'net')), `netti su ${euro(gross)} lordi, da ${plural(rows.length, 'busta paga', 'buste paga')}`), splitBar(parts.map(([, value, color]) => ({ value, color }))),
+      h('div', { class: 'fields-in' }, ...parts.map(([n, v, c]) => h('div', { class: 'field' }, h('span', { class: 'legend-item' }, h('span', { class: 'legend-key', style: `background:${c}` }), n), h('strong', {}, euro(v), isHidden() ? null : h('span', { class: 'muted small' }, ` ${pct(gross ? v / gross : null)}`))))));
   })() : card('', title('Dal lordo al netto'), h('p', { class: 'muted' }, 'Nessuna busta paga letta nel periodo. Caricale in Documenti: qui vedrai lordo, tasse e contributi mese per mese.'), h('div', { class: 'btn-row' }, h('button', { class: 'btn soft', onclick: () => go('documenti') }, 'Vai a Documenti')));
-  main.append(cols('c32', compareCard(), split));
+  const now = isHidden() && compareJobs({ txs: state.txs, payslips: state.meta.payslips, contracts: state.meta.contracts }).jobs.filter((j) => j.source !== 'offerta').at(-1);
+  main.append(cols('c32', within(now && now.result.total, compareCard), split));
   if (rows.length) main.append(payslipCard(rows));
   main.append(salaryCard(from, to, s));
 }
@@ -1593,6 +1619,7 @@ function compareCard() {
   const line = (label, v, sub) => field([label, sub ? h('span', { class: 'small' }, ` ${sub}`) : null], v);
   const out = card('', title('Quanto vale un anno di lavoro', legend([{ name: 'Netto', color: 'var(--k-lavoro)' }, { name: 'TFR e fondo pensione', color: 'var(--k-lavoro-2)' }])));
   if (!jobs.length) out.append(h('p', { class: 'muted' }, 'Quando arrivano stipendi o buste paga, qui trovi ogni lavoro riportato a dodici mesi.'));
+  if (isHidden() && current) out.append(h('p', { class: 'muted small' }, '100% = un anno nel lavoro di oggi, con TFR e fondo pensione.'));
   const ordered = [...jobs.filter((j) => j.source === 'offerta'), ...real.slice().reverse()];
   out.append(...[h('div', { class: 'jobs' }, ...ordered.map((j) => {
     const { contract: c, result: r } = j, saved = r.total - r.net;
@@ -1600,8 +1627,8 @@ function compareCard() {
     return h('details', { class: `job ${j === current ? 'now' : ''}` },
       h('summary', {}, h('span', { class: 'phase-line' }, h('span', { class: 'row-name' }, j.name, j === current ? ', oggi' : ''), h('strong', {}, euro(r.total))),
         splitBar([{ value: r.net, color: 'var(--k-lavoro)' }, { value: saved, color: 'var(--k-lavoro-2)' }], top),
-        h('span', { class: 'row-sub' }, [`${euro(r.net / 12)} netti al mese`, c.regime === 'netto' ? `dal conto, su ${c.basis || 12} mesi` : `${euro(c.ral)} lordi, ${c.months} mensilità${c.monthsSure === false ? ' (da confermare)' : ''}`, j.source === 'offerta' ? 'offerta' : j.edited ? 'corretto a mano' : null].filter(Boolean).join(' · '))),
-      h('div', { class: 'fields-in' }, line('Netto in un anno', euro(r.net)), d != null ? line('Rispetto a', `${signed(d)} (${sPct(d / prev.result.net)})`, prev.name) : null, j.first ? line('Periodo', `${monthLabel(j.first)} – ${monthLabel(j.last)}`) : null,
+        h('span', { class: 'row-sub' }, [isHidden() ? null : `${euro(r.net / 12)} netti al mese`, c.regime === 'netto' ? `dal conto, su ${c.basis || 12} mesi` : `${isHidden() ? '' : `${euro(c.ral)} lordi, `}${c.months} mensilità${c.monthsSure === false ? ' (da confermare)' : ''}`, j.source === 'offerta' ? 'offerta' : j.edited ? 'corretto a mano' : null].filter(Boolean).join(' · '))),
+      h('div', { class: 'fields-in' }, line('Netto in un anno', euro(r.net)), d != null ? line('Rispetto a', isHidden() ? change(d, prev.result.net) : `${signed(d)} (${sPct(d / prev.result.net)})`, prev.name) : null, j.first ? line('Periodo', `${monthLabel(j.first)} – ${monthLabel(j.last)}`) : null,
         ...(c.regime === 'netto' ? [] : [line('Lordo annuo', euro(c.ral)), line('Contributi', `−${euro(r.inps)}`), r.pension ? line('Fondo pensione, quota tua', `−${euro(r.pension)}`) : null,
           r.tax ? line('IRPEF', `−${euro(r.tax)}`, `dopo ${euro(r.credit)} di detrazioni`) : null, r.local ? line('Addizionali', `−${euro(r.local)}`, 'stima') : null, r.bonus ? line('Bonus esentasse', `+${euro(r.bonus)}`) : null,
           r.tfr ? line('TFR', euro(r.tfr), 'tassato quando lo ritiri') : null, r.employer ? line('Fondo pensione, quota azienda', euro(r.employer)) : null])),
@@ -1620,26 +1647,29 @@ function payslipCard(rows) {
   const many = new Set(rows.map((p) => employerFolder(p.employer))).size > 1;
   const names = [['gross', 'Lordo'], ['inps', 'Contributi'], ['tax', 'Tasse'], ['pension', 'Fon.Te.'], ['other', 'Altro'], ['net', 'Netto']];
   const list = rows.slice().reverse(), body = h('tbody');
-  const line = (p) => h('tr', {}, h('td', {}, cap(slipLabel(p)), many ? h('div', { class: 'muted small' }, cap(employerFolder(p.employer))) : null), ...names.map(([k]) => h('td', { class: 'num' }, euro(p[k], 2))), h('td', { class: `num ${p.status === 'manca' ? 'warn' : p.status === 'ok' ? 'good' : ''}` }, status(p)));
+  const line = (p) => h('tr', {}, h('td', {}, cap(slipLabel(p)), many ? h('div', { class: 'muted small' }, cap(employerFolder(p.employer))) : null), ...names.map(([k]) => h('td', { class: 'num' }, share(p[k], p.gross, 2))), h('td', { class: `num ${p.status === 'manca' ? 'warn' : p.status === 'ok' ? 'good' : ''}` }, status(p)));
   body.append(...list.slice(0, 6).map(line));
   const more = list.length > 6 ? h('button', { class: 'btn soft', onclick: () => { body.append(...list.slice(6).map(line)); more.remove(); } }, `Mostra tutte (${list.length})`) : null;
   return card('', title('Le buste paga', link('Documenti', () => go('documenti'))),
     h('div', { class: 'table-wrap' }, h('table', { class: 'table sticky-col' }, h('thead', {}, h('tr', {}, h('th', {}, 'Mese'), ...names.map(([, l]) => h('th', { class: 'num' }, l)), h('th', { class: 'num' }, 'Sul conto'))), body,
-      h('tfoot', {}, h('tr', {}, h('td', {}, 'Totale'), ...names.map(([k]) => h('td', { class: 'num' }, euro(sumOf(rows, k), 2))), h('td', {}))))),
-    more, note('“Fon.Te.” è solo la quota trattenuta a te; “Altro” sono fondo sanitario, iscrizioni e arrotondamenti. L\'ultima colonna è il giorno in cui lo stesso importo è arrivato sul conto.'));
+      h('tfoot', {}, h('tr', {}, h('td', {}, 'Totale'), ...names.map(([k]) => h('td', { class: 'num' }, share(sumOf(rows, k), sumOf(rows, 'gross'), 2))), h('td', {}))))),
+    more, note((isHidden() ? 'Ogni riga è in percentuale del suo lordo. ' : '') + '“Fon.Te.” è solo la quota trattenuta a te; “Altro” sono fondo sanitario, iscrizioni e arrotondamenti. L\'ultima colonna è il giorno in cui lo stesso importo è arrivato sul conto.'));
 }
 
 function salaryCard(from, to, s) {
   const sal = salaryStats(state.txs);
+  return within(sal.jobs.at(-1)?.current, () => salaryBody(sal, from, to, s));
+}
+function salaryBody(sal, from, to, s) {
   const inRange = (m) => (!from || `${m}-15` >= from) && (!to || `${m}-15` <= to);
   const rows = sal.rows.filter((r) => inRange(r.month));
   if (!rows.length) return card('', title('Stipendio e scatti'), h('p', { class: 'muted' }, 'Nessuno stipendio nel periodo. Gli stipendi sono i movimenti nella categoria “Stipendio”.'));
   const have = [...new Set(rows.map((r) => r.month))].sort(), months = monthRange(have[0], have.at(-1));
   const values = months.map((m) => { const rs = rows.filter((r) => r.month === m); return rs.length ? rs.reduce((a, r) => a + r.total, 0) : null; });
   const ev = sal.events.filter((e) => inRange(e.month) && e.type !== 'inizio').reverse();
-  const evRow = (e) => row({ name: `${cap(monthLabel(e.month))}, ${e.type}`, sub: `${e.employer}${e.from != null ? ` · ${euro(e.from, 2)} → ${euro(e.to, 2)}` : ''}`, value: e.from != null ? signed(e.to - e.from) : euro(e.to), valueSub: e.from != null ? sPct((e.to - e.from) / e.from) : null, valueClass: e.type === 'aumento' ? 'good' : '' });
+  const evRow = (e) => row({ name: `${cap(monthLabel(e.month))}, ${e.type}`, sub: `${e.employer}${e.from != null && !isHidden() ? ` · ${euro(e.from, 2)} → ${euro(e.to, 2)}` : ''}`, value: e.from == null ? euro(e.to) : isHidden() ? change(e.to - e.from, e.from) : signed(e.to - e.from), valueSub: e.from != null && !isHidden() ? sPct((e.to - e.from) / e.from) : null, valueClass: e.type === 'aumento' ? 'good' : '' });
   const main = ev.filter((e) => ['aumento', 'riduzione'].includes(e.type)), once = ev.filter((e) => !main.includes(e));
-  return card('', title('Stipendio e scatti', h('span', { class: 'muted small' }, `${euro(s.retributionPerMonth)} al mese con 13ª, 14ª e 730`)),
+  return card('', title('Stipendio e scatti', isHidden() ? null : h('span', { class: 'muted small' }, `${euro(s.retributionPerMonth)} al mese con 13ª, 14ª e 730`)), isHidden() ? h('p', { class: 'muted small' }, '100% = il tuo netto mensile di oggi.') : null,
     chart((box) => lineChart(box, { months, bands: phaseBands(), height: 200, label: 'Stipendio netto per mese', series: [{ name: 'Stipendio netto', color: 'var(--k-lavoro)', values }],
       extraTip: (i) => rows.filter((r) => r.month === months[i]).map((r) => ({ name: r.employer, value: euro(r.total, 2) })) })),
     h('div', { class: 'rows' }, ...sal.jobs.filter((j) => inRange(j.last) || inRange(j.first)).reverse().map((j) => row({ look: ['lavoro', 'lavoro'], name: j.employer, sub: `${monthLabel(j.first)} – ${monthLabel(j.last)}, ${plural(j.months, 'mese', 'mesi')}`, value: euro(j.current), valueSub: 'netto al mese' }))),
@@ -1672,14 +1702,14 @@ function renderInvest(main) {
   const plans = activePlans(), cands = toCheck(), pension = pensionCard();
   const paidLegend = [{ name: 'Valore', color: COLORS.invest }, { name: 'Versato', color: 'var(--k-neutral)' }];
   if (pf) {
-    main.append(cols('c12', lead(euro(pf.value), [h('strong', { class: goodBad(pf.gain) }, `${signed(pf.gain)}, ${sPct(pf.gainPct)}`), ` su ${euro(pf.paid)} versati`],
+    main.append(cols('c12', lead(...(isHidden() ? [sPct(pf.gainPct), 'di guadagno su quanto hai versato'] : [euro(pf.value), [h('strong', { class: goodBad(pf.gain) }, `${signed(pf.gain)}, ${sPct(pf.gainPct)}`), ` su ${euro(pf.paid)} versati`]]),
       income().total ? field('Di cui cedole e plusvalenze', `+${euro(income().total)}`, 'good') : null, field('Piani di accumulo', plans.monthly ? `${euro(plans.monthly)} al mese` : 'nessuno attivo'), field('Ultimo rendiconto', longDate(pf.latest.periodEnd)), field(`Versato ${inThePeriod()}`, euro(inv.net))),
     card('main-chart', title('Valore e versato', legend(paidLegend)), chart((box) => lineChart(box, { months: pf.series.map((x) => x.date.slice(0, 7)), height: wide ? 250 : 190, label: 'Valore e versato del dossier, fine di ogni trimestre', series: [
       { name: 'Valore', color: COLORS.invest, area: true, values: pf.series.map((x) => x.value) }, { name: 'Versato', color: 'var(--k-neutral)', dash: true, values: pf.series.map((x) => x.paid) }],
       extraTip: (i) => [{ name: 'guadagno', value: signed(pf.series[i].value - pf.series[i].paid + pf.series[i].income) }] })))));
     main.append(cols('c32', holdingsCard(pf), pension || plansCard(inv, pf)));
   } else {
-    main.append(cols('c12', lead(euro(inv.net), `versati ${inThePeriod()}, al netto dei rimborsi`, field('Piani di accumulo', plans.monthly ? `${euro(plans.monthly)} al mese` : 'nessuno attivo'), field('Usciti dal conto', euro(inv.totalOut)), field('Rientrati', euro(inv.totalBack)), field('In media al mese', euro(inv.net / (s.months || 1)))),
+    main.append(cols('c12', lead(isHidden() ? ofEarned(inv.net).value : euro(inv.net), `${isHidden() ? `${earnedWhole().of}, ` : ''}versati ${inThePeriod()}, al netto dei rimborsi`, field('Piani di accumulo', plans.monthly ? `${euro(plans.monthly)} al mese` : 'nessuno attivo'), field('Usciti dal conto', euro(inv.totalOut)), field('Rientrati', euro(inv.totalBack)), field('In media al mese', euro(inv.net / (s.months || 1)))),
       card('main-chart', title('Versato nel tempo'), chart((box) => drawPaid(box, rows, wide ? 250 : 190)), source('Dal conto si vede quanto hai versato, non quanto vale. Carica i rendiconti titoli in Documenti per vedere anche il valore.'))),
     pension || '');
   }
@@ -1704,18 +1734,19 @@ const drawPaid = (box, rows, height) => lineChart(box, { months: rows.map((r) =>
 
 function holdingsCard(pf) {
   const list = pf.holdings.map((x, i) => ({ ...x, color: SHADES[Math.min(i, 4)] })).sort((a, b) => b.value - a.value).map((x, i) => ({ ...x, color: SHADES[Math.min(i, 4)] }));
-  const share = (x) => pct(pf.value ? x.value / pf.value : null);
+  const weight = (x) => pct(pf.value ? x.value / pf.value : null);
   const dot = (x) => h('span', { class: 'legend-key', style: `background:${x.color}` });
   // Gli ultimi accrediti di ogni strumento; tutti gli altri sono nella scheda "Cedole e plusvalenze".
   const coupons = (x) => [...x.coupons.slice(0, 3).map((c) => h('span', { class: 'row-sub good' }, `${cap(c.what)} del ${fmtDate(c.date)}: +${euro(c.amount, 2)}`)),
     x.coupons.length > 3 ? h('span', { class: 'row-sub' }, `e ${x.coupons.length - 3 === 1 ? 'un altro accredito' : `altri ${x.coupons.length - 3} accrediti`}`) : null];
+  const gain = (x) => (isHidden() ? change(x.gain, x.paid) : signed(x.gain));
   const got = (v) => h('td', { class: `num ${goodBad(v)}` }, v ? signed(v) : '–');
-  return card('', title('Cosa hai'), splitBar(list.map((x) => ({ value: x.value, color: x.color }))),
+  return card('', title('Cosa hai', isHidden() && !isWide() ? h('span', { class: 'muted small' }, 'peso e guadagno') : null), splitBar(list.map((x) => ({ value: x.value, color: x.color }))),
     isWide() ? h('div', { class: 'table-wrap' }, h('table', { class: 'table' }, h('thead', {}, h('tr', {}, h('th', {}, 'Strumento'), ...['Peso', 'Versato', 'Valore', ...(pf.income ? ['Cedole'] : []), 'Guadagno'].map((x) => h('th', { class: 'num' }, x)))),
-      h('tbody', {}, ...list.map((x) => h('tr', {}, h('td', {}, h('span', { class: 'legend-item strong' }, dot(x), prettyName(x.name)), h('div', { class: 'muted small' }, `${x.kind}${x.isin ? ` · ${x.isin}` : ''} · ${isHidden() ? DOTS : x.qty.toLocaleString('it-IT')} ${x.kind === 'fondo' ? 'quote' : 'pezzi'}`), coupons(x)),
-        h('td', { class: 'num' }, share(x)), h('td', { class: 'num' }, euro(x.paid)), h('td', { class: 'num' }, euro(x.value)), pf.income ? got(x.income) : null, h('td', { class: `num ${goodBad(x.gain)}` }, signed(x.gain))))),
-      h('tfoot', {}, h('tr', {}, h('td', {}, 'Totale'), h('td', { class: 'num' }, '100%'), h('td', { class: 'num' }, euro(pf.paid)), h('td', { class: 'num' }, euro(pf.value)), pf.income ? got(pf.income) : null, h('td', { class: `num ${goodBad(pf.gain)}` }, signed(pf.gain))))))
-      : h('div', { class: 'rows' }, ...list.map((x) => h('div', { class: 'row' }, h('span', { class: 'hold-dot' }, dot(x)), h('span', { class: 'row-main' }, h('span', { class: 'row-name' }, prettyName(x.name)), h('span', { class: 'row-sub' }, `${share(x)} del totale, ${x.kind}`), coupons(x)), h('span', { class: 'row-end' }, h('span', { class: 'row-value' }, euro(x.value)), h('span', { class: `row-sub ${goodBad(x.gain)}` }, signed(x.gain)))))),
+      h('tbody', {}, ...list.map((x) => h('tr', {}, h('td', {}, h('span', { class: 'legend-item strong' }, dot(x), prettyName(x.name)), h('div', { class: 'muted small' }, `${x.kind}${x.isin ? ` · ${x.isin}` : ''}${isHidden() ? '' : ` · ${x.qty.toLocaleString('it-IT')} ${x.kind === 'fondo' ? 'quote' : 'pezzi'}`}`), coupons(x)),
+        h('td', { class: 'num' }, weight(x)), h('td', { class: 'num' }, euro(x.paid)), h('td', { class: 'num' }, euro(x.value)), pf.income ? got(x.income) : null, h('td', { class: `num ${goodBad(x.gain)}` }, gain(x))))),
+      h('tfoot', {}, h('tr', {}, h('td', {}, 'Totale'), h('td', { class: 'num' }, '100%'), h('td', { class: 'num' }, euro(pf.paid)), h('td', { class: 'num' }, euro(pf.value)), pf.income ? got(pf.income) : null, h('td', { class: `num ${goodBad(pf.gain)}` }, gain(pf))))))
+      : h('div', { class: 'rows' }, ...list.map((x) => h('div', { class: 'row' }, h('span', { class: 'hold-dot' }, dot(x)), h('span', { class: 'row-main' }, h('span', { class: 'row-name' }, prettyName(x.name)), h('span', { class: 'row-sub' }, isHidden() ? x.kind : `${weight(x)} del totale, ${x.kind}`), coupons(x)), h('span', { class: 'row-end' }, h('span', { class: 'row-value' }, isHidden() ? weight(x) : euro(x.value)), h('span', { class: `row-sub ${goodBad(x.gain)}` }, gain(x)))))),
     ...pf.closed.map((c) => h('p', { class: 'muted small' }, `${prettyName(c.name)}: non più in portafoglio (spostato con uno switch o rimborsato), ${c.income >= c.paid ? `guadagno realizzato ${euro(c.income - c.paid, 2)}` : `perdita realizzata ${euro(c.paid - c.income, 2)}`}${c.income ? `, cedole comprese` : ''}, già nel totale.`)),
     pf.loose ? h('p', { class: 'muted small' }, `Nel totale ci sono anche ${euro(pf.loose, 2)} di cedole o plusvalenze non collegate a uno di questi strumenti.`) : null,
     source(`Dossier titoli al ${longDate(pf.latest.periodEnd)}.${pf.income ? ` Il guadagno comprende ${euro(pf.income, 2)} di cedole e plusvalenze incassate${pf.lateIncome ? `, di cui ${euro(pf.lateIncome, 2)} dopo quella data: il valore si aggiorna col prossimo rendiconto` : ''}.` : ''}`));
@@ -1739,9 +1770,13 @@ function pensionCard() {
   const all = slips(), rows = all.filter((p) => p.tfrFund || p.pension || p.pensionEmployer);
   if (!rows.length) return null;
   const parts = [['TFR', 'tfrFund', 'var(--k-pens-1)'], ['Azienda', 'pensionEmployer', 'var(--k-pens-2)'], ['Tu', 'pension', 'var(--k-pens-3)']].map(([n, k, color]) => ({ n, k, color, value: sumOf(rows, k) }));
+  const total = parts.reduce((a, p) => a + p.value, 0), gross = sumOf(all, 'gross');
+  return within(total, () => pensionBody(all, rows, parts, total, gross));
+}
+function pensionBody(all, rows, parts, total, gross) {
   const digits = isWide() ? 2 : 0;
   const left = sumOf(all, 'tfrCompany'), sum = (p) => parts.reduce((a, x) => a + (p[x.k] || 0), 0);
-  return card('', title('Fondo pensione'), big(euro(parts.reduce((a, p) => a + p.value, 0)), `versati ${inThePeriod()}, non passano dal conto`), splitBar(parts),
+  return card('', title('Fondo pensione'), big(isHidden() ? share(total, gross) : euro(total), `${isHidden() ? 'del lordo, ' : ''}versati ${inThePeriod()}, non passano dal conto`), isHidden() ? h('p', { class: 'muted small' }, 'Qui sotto 100% = quanto è stato versato al fondo.') : null, splitBar(parts),
     h('div', { class: 'fields-in' }, ...parts.map((p) => h('div', { class: 'field' }, h('span', { class: 'legend-item' }, h('span', { class: 'legend-key', style: `background:${p.color}` }), p.n), h('strong', {}, euro(p.value))))),
     h('details', {}, h('summary', {}, 'Mese per mese'), h('div', { class: 'table-wrap' }, h('table', { class: 'table' }, h('thead', {}, h('tr', {}, h('th', {}, 'Mese'), ...parts.map((p) => h('th', { class: 'num' }, p.n)), h('th', { class: 'num' }, 'Totale'))),
       h('tbody', {}, ...rows.slice().reverse().map((p) => h('tr', {}, h('td', {}, cap(slipLabel(p))), ...parts.map((x) => h('td', { class: 'num' }, euro(p[x.k] || 0, digits))), h('td', { class: 'num' }, euro(sum(p), digits)))))))),
@@ -1792,13 +1827,13 @@ function portfolioCheck(pf) {
 
 // ---------- Patrimonio ----------
 const WORTH_COLOR = Object.fromEntries(PARTS.map((p, i) => [p.id, `var(--k-worth-${i + 1})`]));
-// I mesi del periodo scelto; `before` è il mese da cui si misura quanto è cresciuto.
+// I mesi del periodo scelto.
 function worthIn() {
   const w = worth(), { from, to } = periodRange(), all = w?.points || [];
   // Il periodo più recente arriva fino all'ultimo dato, anche se buste paga o valori scritti a mano vanno oltre i movimenti.
   const open = !to || to >= dataBounds(state.txs).max;
   const points = all.filter((p) => (!from || p.month >= from.slice(0, 7)) && (open || p.month <= to.slice(0, 7)));
-  return { ...w, all, points, last: points.at(-1), before: points.length ? all[all.indexOf(points[0]) - 1] : null };
+  return { ...w, all, points, last: points.at(-1), first: points.length ? all[all.indexOf(points[0]) - 1] || points[0] : null }; // first: il mese da cui si misura quanto è cresciuto
 }
 const worthDay = (p) => { const t = new Date().toISOString().slice(0, 10); return longDate(p.date < t ? p.date : t); };
 
@@ -1814,16 +1849,16 @@ function worthText(id, p) {
 }
 
 function renderWorth(main) {
-  const w = worthIn(), { points, last, before } = w, wide = isWide();
+  const w = worthIn(), { points, last, first } = w, wide = isWide();
   if (!last) {
     main.append(card('', title(w.all.length ? `Nessun dato ${inThePeriod()}` : 'Manca un saldo di partenza'), h('p', { class: 'muted' }, w.all.length ? 'Scegli un altro periodo.' : 'Il saldo del conto si legge dagli estratti conto in PDF: l\'Excel dei movimenti non lo riporta.'),
       w.all.length ? null : h('div', { class: 'btn-row' }, h('button', { class: 'btn soft', onclick: () => go('documenti') }, 'Vai a Documenti'))));
     return;
   }
-  const first = before || points[0], grown = last.total - first.total, free = last.total - last.later;
+  const grown = last.total - first.total, free = last.total - last.later;
   const used = PARTS.filter((x) => points.some((p) => p.parts[x.id]?.value)), value = (p, id) => p.parts[id]?.value || 0;
   const noReport = (p) => w.missing.some((g) => g.type === 'rendiconto' && p.date >= g.from && p.date < g.to), faded = points.map((p) => p.partial || noReport(p));
-  main.append(cols('c12', lead(euro(last.total), [`al ${worthDay(last)}`, first === last ? '' : [', ', h('strong', { class: goodBad(Math.round(grown)) }, signed(grown)), ` da ${monthLabel(first.month)}`]],
+  main.append(cols('c12', lead(!isHidden() ? euro(last.total) : first === last ? `${DOTS} €` : change(grown, first.total), isHidden() ? [first === last ? '' : `da ${monthLabel(first.month)}, `, `al ${worthDay(last)}`] : [`al ${worthDay(last)}`, first === last ? '' : [', ', h('strong', { class: goodBad(Math.round(grown)) }, signed(grown)), ` da ${monthLabel(first.month)}`]],
     last.later ? field('Disponibile', euro(free)) : null, last.later ? field('Per il futuro, al lordo delle tasse', euro(last.later)) : null),
   card('main-chart', title('Come è cambiato', legend(used.map((x) => ({ name: x.name, color: WORTH_COLOR[x.id] })))),
     chart((box) => lineChart(box, { months: points.map((p) => p.month), stack: true, faded, height: wide ? 280 : 220, label: 'Patrimonio a fine mese, voce per voce', series: used.map((x) => ({ name: x.name, color: WORTH_COLOR[x.id], values: points.map((p) => value(p, x.id)) })),
@@ -1837,7 +1872,7 @@ function renderWorth(main) {
         x.id === 'conto' && p.list.length > 1 ? p.list.map((a) => h('span', { class: 'row-sub' }, `${a.name || bankOf({}).name}: ${euro(a.value)} al ${fmtDate(a.asOf)}`)) : null,
         (p.gone || []).map((j) => h('span', { class: 'row-sub' }, `${cap(employerFolder(j.name)) || 'Lavoro precedente'}: ${euro(j.value)} non contati, il lavoro è finito`)),
         editable ? link(p.typed ? 'Aggiorna il valore' : 'Scrivi quanto vale', () => valueDialog(x, p)) : null),
-      h('span', { class: 'row-end' }, h('span', { class: 'row-value' }, euro(p.value)), h('span', { class: 'row-sub' }, pct(last.total > 0 ? p.value / last.total : null))));
+      h('span', { class: 'row-end' }, h('span', { class: 'row-value' }, euro(p.value)), isHidden() ? null : h('span', { class: 'row-sub' }, pct(last.total > 0 ? p.value / last.total : null))));
   });
   const absent = PARTS.filter((x) => (x.id === 'altrove' || x.id === 'fondo') && !last.parts[x.id]);
   main.append(cols('c32', card('', title('Di cosa è fatto'), splitBar(used.map((x) => ({ value: value(last, x.id), color: WORTH_COLOR[x.id] }))), h('div', { class: 'rows' }, ...rows),
@@ -2038,7 +2073,8 @@ function txForm(t, preset) {
 
 function txDialog(t, preset) {
   const form = txForm(t, preset);
-  openDialog(txName(t), h('div', {}, big(`${t.amount > 0 ? '+' : ''}${euro(t.amount, 2)}`, longDate(t.date)), form.body), form.save);
+  const all = isHidden() ? monthWhole() : null;
+  openDialog(txName(t), h('div', {}, big(`${t.amount > 0 ? '+' : ''}${all ? share(t.amount, all.value) : euro(t.amount, 2)}`, [longDate(t.date), all?.value > 0 ? `. 100% = ${all.text}` : '']), form.body), form.save);
 }
 
 function categorySelect(withEmpty = true, withNew = true) {

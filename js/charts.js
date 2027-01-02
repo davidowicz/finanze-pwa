@@ -1,5 +1,5 @@
 // Grafici SVG scritti a mano: nessuna libreria, funzionano offline e seguono il tema chiaro/scuro.
-import { isHidden, hush, DOTS } from './hidden.js';
+import { isHidden, hush, getWhole, within, percent, DOTS } from './hidden.js';
 
 const SVGNS = 'http://www.w3.org/2000/svg';
 const MONTHS = ['gen', 'feb', 'mar', 'apr', 'mag', 'giu', 'lug', 'ago', 'set', 'ott', 'nov', 'dic'];
@@ -38,7 +38,7 @@ export function niceTicks(min, max, count = 4) {
   return out;
 }
 
-// Solo per gli assi: con gli importi nascosti restano le linee, senza cifre.
+// Solo per gli assi: con gli importi nascosti e nessun totale di riferimento restano le linee, senza cifre.
 export const euroCompact = (v) => {
   if (isHidden()) return '';
   const a = Math.abs(v);
@@ -48,10 +48,17 @@ export const euroCompact = (v) => {
 
 // Ogni importo sullo schermo passa da euro(): è qui che l'occhio lo nasconde. plainEuro() serve solo ai testi che
 // restano tra un disegno e l'altro e che h() nasconde e rimostra da sé (resoconto di un caricamento).
-export const euro = (v, digits = 0) => (isHidden() ? `${DOTS} €` : plainEuro(v, digits));
+export const euro = (v, digits = 0) => (!isHidden() ? plainEuro(v, digits) : getWhole() ? percent(v / getWhole()) : `${DOTS} €`);
 export const plainEuro = (v, digits = 0) => new Intl.NumberFormat('it-IT', {
   style: 'currency', currency: 'EUR', maximumFractionDigits: digits, minimumFractionDigits: digits, useGrouping: 'always',
 }).format(v);
+
+// Con gli importi nascosti il grafico si disegna in percentuale del totale della pagina: così anche l'asse ha numeri tondi.
+function inPercent(opts) {
+  const all = getWhole(), k = (v) => (v == null ? v : v / all * 100);
+  if (!isHidden() || !all || opts.format) return { ...opts, tick: euroCompact, tip: (fn) => fn() };
+  return { ...opts, series: opts.series.map((s) => ({ ...s, values: s.values.map(k) })), format: (v) => percent(v / 100), tick: (v) => `${String(v).replace('.', ',')}%`, tip: (fn) => within(all, fn) };
+}
 
 export const monthLabel = (m) => `${MONTHS[Number(m.slice(5, 7)) - 1]} ${m.slice(0, 4)}`;
 
@@ -107,6 +114,7 @@ function placeTip(tip, container, x, y) {
  */
 export function lineChart(container, opts) {
   container.querySelectorAll('svg, .chart-tip').forEach((n) => n.remove());
+  opts = inPercent(opts);
   const { months, series, bands = [] } = opts;
   if (!months.length) return;
   const W = Math.max(280, container.clientWidth);
@@ -143,7 +151,7 @@ export function lineChart(container, opts) {
   // Griglia e asse Y
   for (const t of ticks) {
     el('line', { x1: m.l, x2: W - m.r, y1: Y(t), y2: Y(t), class: t === 0 ? 'axis' : 'grid' }, svg);
-    text(svg, m.l - 6, Y(t) + 4, euroCompact(t), { class: 'tick', 'text-anchor': 'end' });
+    text(svg, m.l - 6, Y(t) + 4, opts.tick(t), { class: 'tick', 'text-anchor': 'end' });
   }
   // Asse X: un'etichetta per anno (o per trimestre se il periodo è breve)
   // Con pochi punti non consecutivi (es. fine trimestre) si etichetta ogni punto, o uno sì e uno no se lo spazio è poco.
@@ -201,7 +209,7 @@ export function lineChart(container, opts) {
     const fmt = opts.format || ((v) => euro(v));
     const band = bands.find((b) => months[i] >= b.start.slice(0, 7) && months[i] <= b.end.slice(0, 7));
     const rows = series.map((s) => ({ name: s.name, value: s.values[i] == null ? 'nessun dato' : fmt(s.values[i]), color: s.color }));
-    if (opts.extraTip) rows.push(...opts.extraTip(i));
+    if (opts.extraTip) rows.push(...opts.tip(() => opts.extraTip(i)));
     fillTip(tip, band ? `${monthLabel(months[i])} · ${band.label}` : monthLabel(months[i]), rows);
     const rect = svg.getBoundingClientRect();
     const scale = rect.width / W;
@@ -236,6 +244,7 @@ export function lineChart(container, opts) {
  */
 export function barChart(container, opts) {
   container.querySelectorAll('svg, .chart-tip').forEach((n) => n.remove());
+  opts = inPercent(opts);
   const { labels, titles, series } = opts;
   const n = labels.length;
   if (!n) return;
@@ -251,7 +260,7 @@ export function barChart(container, opts) {
   container.appendChild(svg);
   for (const t of ticks) {
     el('line', { x1: m.l, x2: W - m.r, y1: Y(t), y2: Y(t), class: t === 0 ? 'axis' : 'grid' }, svg);
-    text(svg, m.l - 8, Y(t) + 4, euroCompact(t), { class: 'tick', 'text-anchor': 'end' });
+    text(svg, m.l - 8, Y(t) + 4, opts.tick(t), { class: 'tick', 'text-anchor': 'end' });
   }
   const tip = makeTooltip(container);
   const fmt = opts.format || ((v) => euro(v));
@@ -274,7 +283,7 @@ export function barChart(container, opts) {
     cur = i;
     groups.forEach((g, j) => g.classList.toggle('hover', j === i));
     const rows = series.map((s) => ({ name: s.name, value: fmt(s.values[i]), color: s.color }));
-    if (opts.extraTip) rows.push(...opts.extraTip(i));
+    if (opts.extraTip) rows.push(...opts.tip(() => opts.extraTip(i)));
     fillTip(tip, titles[i], rows);
     const scale = svg.getBoundingClientRect().width / W;
     placeTip(tip, container, (m.l + slot * (i + 0.5)) * scale, 0);
